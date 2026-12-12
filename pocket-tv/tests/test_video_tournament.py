@@ -2,6 +2,7 @@
 Last run uses the shipping Google IFrame adapter and records actual lab availability.
 """
 import json
+import atexit
 import shlex
 import subprocess
 import sys
@@ -69,11 +70,17 @@ def screenshot(name):
     pic.write_bytes(subprocess.check_output(['adb','exec-out','screencap','-p']))
 def failure_trace(ty,value,tb):
     try:
-        log=adb('logcat','-d','-s','SVVideo:I','AndroidRuntime:E')
+        if isinstance(value, subprocess.CalledProcessError):
+            print('ADB:', value.output, flush=True)
+        log=(REPORT.parent/'video-logcat.txt').read_text(errors='replace')
         print(log[-5500:],flush=True)
-        (REPORT.parent/'video-logcat.txt').write_text(log[-20000:])
-        screenshot('video-failure-qa.png')
+        if device_log.poll() is None:
+            screenshot('video-failure-qa.png')
     finally:sys.__excepthook__(ty,value,tb)
+with (REPORT.parent/'video-logcat.txt').open('w') as stream:
+    device_log = subprocess.Popen(['adb', 'logcat', '-T', '1', '-s', 'SVVideo:I', 'AndroidRuntime:E',
+                                   'ActivityTaskManager:I', 'FatalSignal:F', 'libc:F'], stdout=stream, stderr=stream)
+atexit.register(device_log.terminate)
 sys.excepthook=failure_trace
 sh('settings','put','system','accelerometer_rotation','0')
 sh('settings','put','system','user_rotation','0')
@@ -81,7 +88,9 @@ sh('wm','size','1920x1080');sh('wm','density','320')
 adb('uninstall',PKG,check=False)
 assert 'Success' in adb('install',QA)
 priv('sh','-c','mkdir -p files && touch files/qa-video-fixture files/qa-hold-commit')
-launch();open_tests();tap('Подбор: YouTube');tap('Начать подбор')
+launch()
+screenshot('home-first-open.png')
+open_tests();tap('Подбор: YouTube');tap('Начать подбор')
 until(lambda:record().get('p')=='playing',35,'Player never opened')
 time.sleep(3);screenshot('video-visible-qa.png')
 until(lambda:record().get('p')=='commit',240,'No winner reached the module')

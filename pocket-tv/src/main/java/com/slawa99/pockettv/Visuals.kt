@@ -38,41 +38,42 @@ internal class AmbientBackground : Drawable() {
 
 /** Preserve the illustration's proportions at every TV density, including short viewports. */
 internal class HomeCover(context: Context) : Drawable() {
-    private val art = requireNotNull(context.getDrawable(R.drawable.pocket_glass))
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val outline = Path()
+    private val bitmap = (context.getDrawable(R.drawable.pocket_glass) as android.graphics.drawable.BitmapDrawable).bitmap
+    private val image = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val area = RectF()
     private val density = context.resources.displayMetrics.density
     private val radius = 20 * density
     private val base = Color.rgb(16, 32, 57)
     private var fade: Shader? = null
     override fun onBoundsChange(bounds: Rect) {
-        val width = minOf(bounds.width() * .62f, bounds.height() * art.intrinsicWidth / art.intrinsicHeight.toFloat())
-        val top = bounds.centerY() - (width * art.intrinsicHeight / art.intrinsicWidth * .5f).toInt()
-        art.setBounds(bounds.right - width.toInt(), top, bounds.right, bounds.bottom - top)
-        outline.reset()
-        outline.addRoundRect(RectF(bounds), radius, radius, Path.Direction.CW)
-        fade = LinearGradient(0f, 0f, bounds.width().coerceAtLeast(1).toFloat(), 0f,
-            intArrayOf(Color.rgb(20, 39, 68), base, Color.argb(0, 16, 32, 57)),
-            floatArrayOf(0f, maxOf(.39f, art.bounds.left.toFloat() / bounds.width().coerceAtLeast(1)), .72f),
-            Shader.TileMode.CLAMP)
+        if (bounds.isEmpty) return
+        area.set(bounds)
+        val scale = minOf(bounds.height() / bitmap.height.toFloat(), bounds.width() * .66f / bitmap.width)
+        val left = bounds.right - bitmap.width * scale
+        val top = bounds.exactCenterY() - bitmap.height * scale / 2
+        image.setLocalMatrix(Matrix().apply {
+            setScale(scale, scale)
+            postTranslate(left, top)
+        })
+        fade = LinearGradient(left, 0f, left + bitmap.width * scale * .40f, 0f,
+            base, Color.argb(0, 16, 32, 57), Shader.TileMode.CLAMP)
     }
     override fun draw(canvas: Canvas) {
-        canvas.save()
-        canvas.clipPath(outline)
-        canvas.drawColor(base)
-        art.draw(canvas)
         paint.style = Paint.Style.FILL
+        paint.shader = image
+        canvas.drawRoundRect(area, radius, radius, paint)
         paint.shader = fade
-        canvas.drawRect(bounds, paint)
+        canvas.drawRoundRect(area, radius, radius, paint)
         paint.shader = null
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = density * 1.4f
+        paint.strokeWidth = density * .8f
         paint.color = Color.argb(64, 164, 203, 255)
-        canvas.drawPath(outline, paint)
-        canvas.restore()
+        canvas.drawRoundRect(area, radius, radius, paint)
+        paint.color = Color.WHITE
     }
-    override fun setAlpha(alpha: Int) { art.alpha = alpha; invalidateSelf() }
-    override fun setColorFilter(filter: ColorFilter?) { art.colorFilter = filter; invalidateSelf() }
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter; invalidateSelf() }
     @Deprecated("Deprecated in Android") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 

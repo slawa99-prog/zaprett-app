@@ -5,7 +5,12 @@ function onYouTubeIframeAPIReady(){
     playerVars:{playsinline:1,controls:1,origin:location.origin},
     events:{
       onReady:function(){sv.ready=true;kick=function(){yt.mute();yt.playVideo();};kick();},
-      onStateChange:function(e){sv.state=e.data;if(e.data===1)clearGesture();},
+      onStateChange:function(e){
+        // A short interruption can start and finish between two native samples.
+        if(sv.state===1 && e.data!==1)sv.interruptions++;
+        sv.state=e.data;
+        if(e.data===1)clearGesture();
+      },
       onAutoplayBlocked:askForGesture,
       onError:function(e){sv.error=Number(e.data)||-1;}
     }});

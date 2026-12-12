@@ -5,7 +5,9 @@ data class ModuleInfo(
     val strategies: List<String> = emptyList(), val compatible: Boolean = false,
     val error: String = "", val bootEnabled: Boolean = false,
     val versionCode: Int = 0, val catalogId: String = "", val fastStart: String = "unsupported"
-)
+) {
+    internal val strategyNames by lazy { strategies.toHashSet() }
+}
 
 data class BackendState(val module: ModuleInfo?, val test: TestSnapshot, val update: ModuleUpdateState)
 
@@ -33,15 +35,29 @@ data class TestSnapshot(
     fun matches(module: ModuleInfo) = catalogId.isNotEmpty() && catalogId == module.catalogId
     val active get() = status in setOf("starting", "running", "restoring", "cancelling")
     val completed get() = results.size
-    val ranked get() = results.sortedWith(compareByDescending<ProbeResult> { it.fraction }
-        .thenByDescending { it.ok }.thenBy { it.name.lowercase() })
+    // These are immutable snapshots. A copy with new results gets a new index.
+    val ranked by lazy { results.sortedWith(compareByDescending<ProbeResult> { it.fraction }
+        .thenByDescending { it.ok }.thenBy { it.name.lowercase() }) }
+    val completeForVideo get() = id.isNotBlank() && status == "completed" && profile == "youtube" &&
+        restore != "failed" && !cancelRequested && total > 0 && completed == total
+    fun reconcile(incoming: TestSnapshot): TestSnapshot {
+        if (incoming.id.isNotEmpty()) return if (incoming == this) this else incoming
+        if (incoming.status != "idle" || (!active && status != "completed")) return this
+        // The root session was removed. Keep the scores for manual inspection,
+        // but do not keep polling a phantom run or offer automatic replay.
+        return copy(status = "interrupted", current = "", cancelRequested = false)
+    }
     fun headline(): String = if (active && cancelRequested && status != "restoring") "Останавливаем сетевые проверки…" else when (status) {
         "starting" -> "Подготовка: запуск тестера Pocket"
         "running" -> "Проверяется: ${current.ifEmpty { "подготовка сети" }}"
         "restoring" -> if (restoreStep == "start") "Проверки закончены. Включаем прежний обход…"
             else "Проверки закончены. Убираем временные настройки…"
         "cancelling" -> "Останавливаем сетевые проверки…"
-        "completed" -> "Подбор завершён. Выберите стратегию из результатов"
+        "completed" -> when {
+            restore == "failed" -> "Не удалось восстановить обход. Откройте помощь."
+            completed != total || cancelRequested -> "Проверка неполная. Повторите подбор."
+            else -> "Сетевая проверка завершена"
+        }
         "cancelled" -> "Подбор остановлен. Готовые результаты сохранены"
         "interrupted" -> "Подбор прерван перезагрузкой или остановкой процесса"
         "failed" -> "Подбор остановлен: " + failure.ifEmpty {

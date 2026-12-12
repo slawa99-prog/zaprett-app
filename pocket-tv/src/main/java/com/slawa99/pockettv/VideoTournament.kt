@@ -10,7 +10,7 @@ import org.json.JSONObject
 internal data class VideoRun(val id: String, val catalog: String, val original: String, val wasOn: Boolean,
     val queue: List<String>, val network: Long, val rows: List<VideoMark> = emptyList(), val phase: String = "ready",
     val owned: String = "", val token: String = "", val message: String = "", val winner: String = "", val clip: Int = 0, val firstClipError: String = "") {
-    val passCount get() = VideoRank.winners(rows).size
+    val passCount by lazy { rows.count { it.passed } }
 
     fun diagnosticText() = buildString {
         append("$phase · проверено: ${rows.size}/${queue.size} · воспроизвели видео: $passCount")
@@ -35,11 +35,24 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     companion object {
         fun decode(s: String?): VideoRun? {
             if (s.isNullOrEmpty()) return null
+            return try { parse(s) } catch (_: org.json.JSONException) { null }
+        }
+        private fun parse(s: String): VideoRun? {
             val o = JSONObject(s); val q = o.getJSONArray("q"); val a = o.getJSONArray("rows")
-            return VideoRun(o.getString("id"), o.getString("cat"), o.getString("orig"), o.getBoolean("on"),
+            val decoded = VideoRun(o.getString("id"), o.getString("cat"), o.getString("orig"), o.getBoolean("on"),
                 (0 until q.length()).map(q::getString), o.getLong("net"), (0 until a.length()).map { i ->
                     val row = a.getJSONArray(i); VideoMark(row.getString(0),row.getString(1),row.getLong(2),row.optString(3))
                 }, o.getString("p"), o.optString("o"), o.optString("t"), o.optString("msg"), o.optString("win"),o.optInt("clip",0),o.optString("firstClipError"))
+            // A torn checkpoint must never select a strategy or crash startup.
+            if (decoded.id.isBlank() || decoded.catalog.isBlank() || decoded.clip !in 0..1 ||
+                decoded.phase !in setOf("ready","switch","playing","restore","commit","recover","done","paused","stopped") ||
+                decoded.rows.size > decoded.queue.size || decoded.queue.any { !PocketProtocol.safeName(it) } ||
+                decoded.queue.distinct().size != decoded.queue.size ||
+                decoded.rows.withIndex().any { (index, row) ->
+                    row.name != decoded.queue[index] || !row.passed &&
+                        row.status !in setOf("no_service","timeout","stall","player_error")
+                } || (decoded.phase == "done" && decoded.rows.none { it.passed && it.name == decoded.winner })) return null
+            return decoded
         }
     }
 }
@@ -50,6 +63,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     private val command: (String, VideoRun, String) -> String, private val changed: (Boolean) -> Unit) {
     private val pref = context.getSharedPreferences("video_tournament", Context.MODE_PRIVATE)
     var run: VideoRun? = VideoRun.decode(pref.getString("run", null)); private set
+    val damagedCheckpoint = run == null && pref.contains("run")
     private var pending = false
     private var stopping = ""
     private var paused = false
@@ -60,6 +74,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         get() = pref.getString("armed", "").orEmpty()
         set(value) { check(pref.edit().putString("armed", value).commit()) }
     init {
+        if (damagedCheckpoint) pref.edit().remove("run").remove("armed").apply()
         run?.takeIf { locksControls }?.let {
             val msg = "Видеотест прервался. Можно продолжить с сохранёнными результатами."
             store(it.copy(phase = if (it.owned.isEmpty()) "paused" else "recover", message = msg, token = ""))
@@ -74,11 +89,18 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         host = null
         if (locksControls && run?.phase in setOf("ready","switch")) stop("Проверка видео приостановлена: экран закрыт.", true)
     }
-    fun matches(s: TestSnapshot, m: ModuleInfo) = run?.let { it.id == s.id && it.catalog == m.catalogId } == true
+    fun matches(s: TestSnapshot, m: ModuleInfo) = s.completeForVideo && s.matches(m) &&
+        run?.let { it.id == s.id && it.catalog == m.catalogId } == true
+    fun canResume(s: TestSnapshot, m: ModuleInfo, network: Long): Boolean {
+        val v = run ?: return false
+        return v.phase == "paused" && matches(s,m) && network != 0L && v.network == network &&
+            m.selected == v.original && m.service in setOf("running","stopped") && v.queue == VideoRank.candidates(s,m)
+    }
     fun armSaved(s: TestSnapshot, m: ModuleInfo, network: Long) {
+        if (locksControls || !VideoRank.hasCandidates(s,m)) return
         val v = run
-        if (v?.phase == "paused" && matches(s,m) && v.network == network && m.selected == v.original) {
-            store(v.copy(phase="ready", owned="", message="", token="")); changed(false)
+        if (v != null && canResume(s,m,network)) {
+            store(v.copy(phase="ready", owned="", message="", token="", wasOn=m.service=="running")); changed(false)
         } else { armed = s.id; changed(false) }
     }
     fun retryRestore() { recoveryTried = false; changed(false) }
@@ -93,7 +115,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         if (!locksControls && armed.isNotEmpty() && armed == s.id && !s.active) {
             val candidates = VideoRank.candidates(s,m)
             val why = when {
-                s.status != "completed" -> { armed = ""; return }
+                !s.completeForVideo -> { armed = ""; return }
                 !s.matches(m) -> "Каталог изменился. Нужен новый подбор."
                 m.versionCode !in 71..74 -> "Для видеотеста нужен проверенный Pocket 71–74."
                 candidates.isEmpty() -> "Нет проверенных кандидатов для видеотеста."

@@ -52,6 +52,68 @@ class VideoScoreTest {
         for(bad in listOf(s.copy(profile="all"),s.copy(status="cancelled"),s.copy(catalogId="old"),s.copy(restore="failed")))
             assertTrue(VideoRank.candidates(bad,m).isEmpty())
     }
+    @Test fun lateProgressCannotEraseAFreezeOrAnInterruption() {
+        val frozen = VideoMeter(0)
+        frozen.sample(0,1,0.0)
+        frozen.sample(400,1,0.4)
+        assertEquals("stall", frozen.sample(3000,1,3.0))
+        val interrupted = VideoMeter(0)
+        interrupted.sample(0,1,0.0,2)
+        assertNull(interrupted.sample(400,1,0.4,2))
+        assertEquals("stall", interrupted.sample(800,1,0.8,3))
+        val late = VideoMeter(0)
+        late.sample(34950,1,0.0)
+        assertEquals("timeout",late.sample(35100,1,0.15))
+        assertFalse(VideoMark("bad","pass",0).passed)
+        assertFalse(VideoMark("bad","pass",35001).passed)
+    }
+
+    @Test fun truncatedOrGoneRootSessionKeepsDataWithoutAutomaticReplay() {
+        val s = TestSnapshot("x", "completed", 2, catalogId="c",
+            results=listOf(ProbeResult("a","OK",1,1,0,0,0,0)))
+        val m = ModuleInfo(strategies=listOf("a","b"),catalogId="c")
+        assertFalse(VideoRank.hasCandidates(s,m))
+        assertTrue(VideoRank.candidates(s,m).isEmpty())
+        val done = s.copy(total=1)
+        assertFalse(VideoRank.hasCandidates(done.copy(cancelRequested=true),m))
+        assertTrue(VideoRank.hasCandidates(done,m))
+        assertSame(done,done.reconcile(done.copy()))
+        for (old in listOf(done, done.copy(status="running"))) {
+            val gone = old.reconcile(TestSnapshot())
+            assertEquals("interrupted",gone.status)
+            assertFalse(gone.active)
+            assertEquals(s.results,gone.results)
+            assertFalse(VideoRank.hasCandidates(gone,m))
+        }
+    }
+
+    @Test fun repeatedRankingKeepsOrderAndAvoidsRepeatedCatalogScans() {
+        val names = (1..300).map { "name" + it }
+        val rows = names.mapIndexed { i,name -> ProbeResult(name,"OK",i%5,4,i%4,4,i%3,4) }
+        val m = ModuleInfo(strategies=names,catalogId="c")
+        val s = TestSnapshot("x","completed",300,catalogId="c",results=rows)
+        fun oldRank() = rows.sortedWith(compareByDescending<ProbeResult> { it.fraction }
+            .thenByDescending { it.ok }.thenBy { it.name.lowercase() })
+        fun before() = oldRank().filter { it.status=="OK" && it.total>0 && it.name in m.strategies && PocketProtocol.safeName(it.name) }
+            .map { it.name }.distinct().isNotEmpty() to oldRank()
+        fun after() = VideoRank.hasCandidates(s,m) to s.ranked
+        assertEquals(before(), after())
+        assertEquals(oldRank().map { it.name }, VideoRank.candidates(s,m))
+        assertSame(s.ranked,s.ranked)
+        assertNotSame(s.ranked,s.copy(results=rows.drop(1)).ranked)
+        var checksum = 0
+        fun measure(block: () -> Pair<Boolean,List<ProbeResult>>): Long {
+            val start = System.nanoTime()
+            repeat(50) { val r = block(); if(r.first) checksum += r.second.size }
+            return (System.nanoTime() - start) / 1000
+        }
+        measure(::before); measure(::after)
+        val a = List(5) { measure(::before) }.sorted()[2]
+        val b = List(5) { measure(::after) }.sorted()[2]
+        assertEquals(12*50*300,checksum)
+        println("SV_BENCH 50 repeated ranking lookups, 300 rows, median of 5 batches, JVM microseconds: old=$a current=$b")
+    }
+
     @Test fun coarsePlayerTimestampEverySecondIsNotASeek() {
         val meter=VideoMeter(0);var outcome:String?=null
         for(i in 0..57){outcome=meter.sample(i*400L,1,((i*400L)/1000).toDouble());if(outcome!=null) break}

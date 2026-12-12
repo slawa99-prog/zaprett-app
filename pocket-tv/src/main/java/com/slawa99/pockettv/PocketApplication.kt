@@ -106,13 +106,13 @@ open class PocketApplication : Application() {
         set(value) { prefs.edit().putBoolean("check_updates", value).apply(); notifyChanged() }
     val confirmedName get() = prefs.getString("working_name", "").orEmpty()
     val confirmedAt get() = prefs.getLong("working_at", 0)
-    val canRestore get() = confirmedName in module.strategies && module.catalogId.isNotEmpty() &&
+    val canRestore get() = confirmedName in module.strategyNames && module.catalogId.isNotEmpty() &&
         prefs.getString("working_catalog", "") == module.catalogId
     val selectedConfirmed get() = canRestore && confirmedName == module.selected
     val nextStrategy: String? get() {
         val ranked = if (snapshot.matches(module)) snapshot.ranked.filter { it.fraction > 0 }.map { it.name } else emptyList()
         val verified = video.run?.takeIf { video.matches(snapshot,module) }?.let { VideoRank.winners(it.rows).map { row -> row.name } }.orEmpty()
-        return (verified + ranked + module.strategies).distinct().firstOrNull { it != module.selected && it !in tried && it in module.strategies }
+        return (verified + ranked + module.strategies).distinct().firstOrNull { it != module.selected && it !in tried && it in module.strategyNames }
     }
     internal open fun videoProviderAsset() = "video_provider.js"
     override fun onCreate() {
@@ -122,6 +122,7 @@ open class PocketApplication : Application() {
             return
         }
         history = HistoryStore(this); snapshot = history.load(); release = updater.cached()
+        if (video.damagedCheckpoint) appendLog("Повреждённые данные видеотеста отброшены. Запустите видеотест ещё раз.")
     }
     fun observe(listener: () -> Unit) { listeners.add(listener); listener() }
     fun remove(listener: () -> Unit) { listeners.remove(listener) }
@@ -133,9 +134,10 @@ open class PocketApplication : Application() {
         if (epoch == stateEpoch && s.id.isNotEmpty()) history.save(s)
     }
     private fun accept(s: TestSnapshot) {
-        if (s.id.isEmpty()) return
-        if (snapshot.active && !s.active || s.cancelRequested || s.status in setOf("cancelling", "restoring")) notice = s.headline()
-        snapshot = s
+        val current = snapshot.reconcile(s)
+        if ((snapshot.active && !current.active) || current.cancelRequested || current.status in setOf("cancelling", "restoring"))
+            notice = current.headline()
+        snapshot = current
     }
     fun refresh() {
         val epoch = stateEpoch
@@ -150,7 +152,10 @@ open class PocketApplication : Application() {
                     update = state.update; state.module?.let { module = it; connected = true }; accept(state.test)
                     state.module?.let { reconcileFastStart(it, snapshot, update) }
                     appendLog("Состояние: ${(System.nanoTime() - started) / 1_000_000} мс")
-                    if (update.phase == "completed") notice = "Обновление завершено. Каталог стратегий обновлён."
+                    if (update.phase == "completed" && prefs.getInt("update_seen", -1) != update.version) {
+                        prefs.edit().putInt("update_seen", update.version).apply()
+                        if (!snapshot.active) notice = "Обновление завершено. Каталог стратегий обновлён."
+                    }
                 }
             } catch (e: Exception) {
                 main.post { if (epoch == stateEpoch) { connected = false; error = e.message.orEmpty(); appendLog(failureDetails(e)) } }
@@ -181,17 +186,38 @@ open class PocketApplication : Application() {
     }
     fun control(command: String, argument: String = "", helpAfter: Boolean = false) {
         if (command == "cancel-test") { cancelTest(); return }
+        if (!changesAllowed) return
         operation(when (command) {
             "apply" -> "Включаем стратегию $argument…"
             "start" -> "Включаем обход…"
             "stop" -> "Выключаем обход…"
             else -> "Перезапускаем обход…"
         }) {
-            val output = backend.command(command, argument)
+            val output = try { backend.command(command, argument) }
+            catch (e: Exception) {
+                // A failed command can still have changed the running service.
+                // Preserve the original diagnostic while reconciling the display.
+                val observed = runCatching { backend.readState() }.getOrNull()
+                main.post {
+                    connected = observed?.module != null
+                    observed?.let { state ->
+                        state.module?.let { module = it }
+                        update = state.update
+                        accept(state.test)
+                    }
+                }
+                throw e
+            }
             val state = backend.readState(); val m = state.module ?: error("Не удалось прочитать состояние модуля")
             val s = state.test; persist(s)
             main.post {
                 appendLog(output); module = m; update = state.update; accept(s); connected = true
+                val expected = if (command == "stop") "stopped" else "running"
+                if (m.service != expected || command == "apply" && m.selected != argument) {
+                    error = "Не удалось подтвердить выполнение команды. Проверьте состояние обхода в разделе «Помощь»."
+                    appendLog(error)
+                    return@post
+                }
                 notice = "Обход: ${serviceLabel(m.service)}. Стратегия: ${m.selected}"
                 if (helpAfter) {
                     helpAlternatives = false
@@ -268,7 +294,7 @@ open class PocketApplication : Application() {
         val state = backend.poll(); persist(state)
         main.post {
             tried.clear(); appendLog(output); accept(state)
-            notice = if (state.active) "Подбор продолжится и при закрытии приложения." else state.headline()
+            notice = if (state.active) "Сетевая проверка продолжится в фоне." else state.headline()
         }
     }
     fun videoOpened() { prefs.edit().putBoolean("awaiting_video", true).putString("video_strategy", module.selected)

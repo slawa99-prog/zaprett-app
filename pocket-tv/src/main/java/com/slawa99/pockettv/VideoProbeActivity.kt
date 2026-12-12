@@ -31,7 +31,7 @@ class VideoProbeActivity : Activity() {
     private var polling = false
     private var blocked = false
     private var blockedAt = 0L
-    private var loadedAt = 0L
+    private val createdAt = SystemClock.elapsedRealtime()
     private val loop = object : Runnable { override fun run() { pulse(); if (!finished) main.postDelayed(this,400) } }
     private val ticket get() = intent.getStringExtra("token").orEmpty()
     private fun label(s: String, size: Float, color: Int = PocketColors.ink) = TextView(this).apply {
@@ -138,6 +138,9 @@ class VideoProbeActivity : Activity() {
             w.webViewClient=object: WebViewClient(){
                 override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest)=r.isForMainFrame || r.url.scheme!="https"
                 override fun onRenderProcessGone(v:WebView,d:RenderProcessGoneDetail):Boolean {
+                    view=null
+                    (v.parent as? ViewGroup)?.removeView(v)
+                    v.destroy()
                     end("invalid","Системный WebView завершился. Стратегия не оценена.");return true
                 }
             }
@@ -152,6 +155,10 @@ class VideoProbeActivity : Activity() {
         }
         val w=view ?: return
         if (!loaded) {
+            if (clock - createdAt >= 20_000) {
+                end("pause","Не удалось показать видеоплеер. Можно продолжить проверку позже.")
+                return
+            }
             val r=Rect()
             if (!hasWindowFocus() || !w.getGlobalVisibleRect(r) || r.width()<w.width*0.85 || r.height()<w.height*0.85 || w.width<=0 || w.height<=0) return
             val base="https://"+packageName.lowercase(java.util.Locale.ROOT)+"/"
@@ -159,7 +166,7 @@ class VideoProbeActivity : Activity() {
                 .replace("__SV_INDEX__",intent.getIntExtra("index",1).toString())
                 .replace("__SV_CLIP__",intent.getIntExtra("clip",0).coerceIn(0,1).toString())
                 .replace("__SV_PROVIDER__",assets.open((application as PocketApplication).videoProviderAsset()).bufferedReader().use{it.readText()})
-            loadedAt=clock; meter=VideoMeter(loadedAt); loaded=true
+            meter=VideoMeter(clock); loaded=true
             w.loadDataWithBaseURL(base,html,"text/html","UTF-8",null)
         }
         if (blocked && clock-blockedAt>120_000) {end("pause","Плеер ждёт нажатия OK. Можно продолжить позже.");return}
@@ -188,7 +195,7 @@ class VideoProbeActivity : Activity() {
                 return@evaluateJavascript
             }
             if (blocked){blocked=false;meter=VideoMeter(clock);stop.requestFocus()}
-            val state=a.optInt(3,-1);val done=meter.sample(clock,state,a.optDouble(4,0.0))
+            val state=a.optInt(3,-1);val done=meter.sample(clock,state,a.optDouble(4,0.0),a.optInt(5,0))
             playback.progress = meter.seconds
             status.text=when { meter.startup>0->"Воспроизведение  ${meter.seconds} из 20 с"
                 a.optBoolean(0)->"Ждём начала воспроизведения…"; else->"Загружаем плеер YouTube…" }

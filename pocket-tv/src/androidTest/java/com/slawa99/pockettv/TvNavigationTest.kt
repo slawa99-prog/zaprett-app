@@ -22,6 +22,18 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class TvNavigationTest {
     private val instrument = InstrumentationRegistry.getInstrumentation()
+    @Test fun corruptVideoCheckpointsDoNotCrashOrAutoApply() {
+        val run = VideoRun("session","catalog","A",true,listOf("A","B"),123L,
+            rows=listOf(VideoMark("A","pass",2300)),phase="paused")
+        assertEquals(run,VideoRun.decode(run.encode()))
+        assertNull(VideoRun.decode("{"))
+        assertNull(VideoRun.decode("{}"))
+        assertNull(VideoRun.decode(run.copy(queue=listOf("B","A")).encode()))
+        assertNull(VideoRun.decode(run.copy(queue=listOf("A","A")).encode()))
+        assertNull(VideoRun.decode(run.copy(rows=listOf(VideoMark("A","pass",0))).encode()))
+        assertNull(VideoRun.decode(run.copy(phase="done",winner="B").encode()))
+    }
+
     @Test fun identicalProgressAvoidsWritesButChangedOrDamagedHistoryIsSaved() {
         val dir = File(instrument.targetContext.cacheDir, "history-qa-" + System.nanoTime())
         assertTrue(dir.mkdir())
@@ -52,7 +64,7 @@ class TvNavigationTest {
     }
     private class FakeBackend : PocketBackend {
         val names = (1..297).map { if (it == 11) "general (ALT11)" else "strategy-${it.toString().padStart(3, '0')}" }
-        var snapshot = TestSnapshot("persistent-test", "completed", 297, started = 1791072000,
+        var snapshot = TestSnapshot("persistent-test", "completed", 2, started = 1791072000,
             results = listOf(ProbeResult(names[0], "OK", 1, 4, 1, 4, 1, 4), ProbeResult(names[10], "OK", 4, 4, 3, 4, 3, 4)), moduleVersion = "v71", catalogId = "fixture-v71")
         @Volatile var calls = 0
         var selected = names[10]

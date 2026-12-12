@@ -486,6 +486,23 @@ stop_test_child() {
         else kill -KILL "$cpid" 2>/dev/null || true; fi
     fi
 }
+# The tester may exit 0 with a truncated log. Require every requested strategy
+# once, including explicit SKIP lines. Preserve names with spaces verbatim.
+complete_results() {
+    awk '
+        NR == FNR { expected["s:" $0]=1; remaining++; next }
+        /^@@RESULT / {
+            sub(/\r$/, "")
+            if ($0 !~ /^@@RESULT (OK|SKIP) [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ .+$/) { bad=1; next }
+            for (i=3; i<=8; i+=2) if ($i+0 > $(i+1)+0 || $(i+1)+0 > 100000) bad=1
+            sub(/^@@RESULT (OK|SKIP) [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ /, "")
+            key="s:" $0
+            if (!expected[key]) bad=1
+            else { delete expected[key]; remaining--; seen++ }
+        }
+        END { exit (bad || !seen || remaining != 0) }
+    ' "$SESSION/names" "$SESSION/test.log"
+}
 run_test() {
     identity "$$" > "$SESSION/owner"
     trap 'touch "$SESSION/cancel"' INT TERM
@@ -498,9 +515,14 @@ run_test() {
     printf 'SV Pocket: подготовка. Предыдущее состояние: %s\n' "$before" > "$SESSION/test.log"
     cat "$BASE/preflight.log" >> "$SESSION/test.log" 2>/dev/null
     # Own restoration here, so cancellation uses the same cleanup path as completion.
-    "$SHELL_BIN" "$CLI" stop >> "$SESSION/test.log" 2>&1
     result=1
-    if [ ! -f "$SESSION/cancel" ]; then
+    prepared=0
+    if "$SHELL_BIN" "$CLI" stop >> "$SESSION/test.log" 2>&1 && [ "$(service_status)" = stopped ]; then
+        prepared=1
+    else
+        printf 'Не удалось остановить обход перед проверкой. Сетевой тест не запущен.\n' > "$SESSION/error"
+    fi
+    if [ "$prepared" = 1 ] && [ ! -f "$SESSION/cancel" ]; then
         write_state running
         export ZAPRET_TEST_STRATEGIES="$SESSION/names"
         if [ "$(value "$SESSION/profile")" = youtube ]; then
@@ -523,19 +545,32 @@ run_test() {
     write_state restoring
     printf 'cleanup\n' > "$SESSION/restore-step"
     printf 'SV Pocket: восстановление сервиса…\n' > "$SESSION/recovery.log"
-    "$SHELL_BIN" "$CLI" stop >> "$SESSION/recovery.log" 2>&1
     restore=ok
-    case "$before" in running|degraded)
-        printf 'start\n' > "$SESSION/restore-step"
-        "$SHELL_BIN" "$CLI" start >> "$SESSION/recovery.log" 2>&1 || restore=failed ;;
+    if [ "$prepared" = 1 ]; then
+        "$SHELL_BIN" "$CLI" stop >> "$SESSION/recovery.log" 2>&1 || restore=failed
+    fi
+    case "$before" in
+        running|degraded)
+            printf 'start\n' > "$SESSION/restore-step"
+            if [ "$prepared" = 1 ] || [ "$(service_status)" != running ]; then
+                "$SHELL_BIN" "$CLI" start >> "$SESSION/recovery.log" 2>&1 || restore=failed
+            fi
+            [ "$(service_status)" = running ] || restore=failed ;;
+        stopped) [ "$(service_status)" = stopped ] || restore=failed ;;
     esac
     printf '%s\n' "$restore" > "$SESSION/restore"
     printf '%s\n' "$result" > "$SESSION/exit"
-    if [ -f "$SESSION/cancel" ]; then write_state cancelled
-    elif [ "$result" -eq 0 ] && grep -q '^@@RESULT ' "$SESSION/test.log"; then write_state completed
+    if [ "$restore" = failed ]; then
+        printf 'Не удалось подтвердить восстановление обхода. Проверьте состояние в разделе «Помощь».\n' > "$SESSION/error"
+        write_state failed
+    elif [ -f "$SESSION/cancel" ]; then write_state cancelled
+    elif [ "$prepared" != 1 ]; then write_state failed
+    elif [ "$result" -eq 0 ] && complete_results; then write_state completed
     else
         if grep -q 'curl not found or not functional' "$SESSION/test.log"; then
             printf 'Не удалось запустить curl для сетевых проверок.\n' > "$SESSION/error"
+        elif [ "$result" -eq 0 ]; then
+            printf 'Неполные или некорректные результаты. Сохранили доступные данные. Повторите подбор.\n' > "$SESSION/error"
         else
             printf 'Тестер Pocket завершился с кодом %s. Подробности в журнале.\n' "$result" > "$SESSION/error"
         fi
@@ -657,11 +692,27 @@ case "${1:-}" in
         case "$selected" in ''|*/*|.|..) fail 'Некорректное имя стратегии.' ;; esac
         catalog | grep -Fx -- "$selected" >/dev/null || fail 'Стратегия отсутствует в установленном каталоге Pocket.'
         before="$(service_status)" || fail 'Не удалось проверить состояние перед подключением.'
-        if [ "$(value "$MOD/config/current-strategy")" != "$selected" ]; then
-            printf '%s\n' "$selected" | "$SHELL_BIN" "$CLI" strategy || exit 1
+        previous="$(value "$MOD/config/current-strategy")"
+        if [ "$before" = stopped ]; then run=start; else run=restart; fi
+        if video_select "$selected" && video_cli "$run" &&
+            [ "$(service_status)" = running ] && [ "$(value "$MOD/config/current-strategy")" = "$selected" ]; then
+            field APPLIED "$selected"
+            exit 0
         fi
-        [ "$(value "$MOD/config/current-strategy")" = "$selected" ] || fail 'Pocket не сохранил выбранную стратегию.'
-        if [ "$before" = stopped ]; then "$SHELL_BIN" "$CLI" start
-        else "$SHELL_BIN" "$CLI" restart; fi ;;
+        # A failed restart can leave a broken boot choice. Never overwrite an
+        # unrelated selection made in Pocket while this command was running.
+        current="$(value "$MOD/config/current-strategy")"
+        [ "$current" = "$selected" ] || [ "$current" = "$previous" ] ||
+            fail 'Стратегия изменена вне SV Pocket. Сохранён внешний выбор.'
+        if [ -n "$previous" ] && catalog | grep -Fx -- "$previous" >/dev/null && video_select "$previous"; then
+            if [ "$before" = stopped ]; then
+                if [ "$(service_status)" = stopped ] || { video_cli stop && [ "$(service_status)" = stopped ]; }; then
+                    fail 'Не удалось включить стратегию. Возвращены прежний выбор и выключенное состояние.'
+                fi
+            elif video_cli restart && [ "$(service_status)" = running ]; then
+                fail 'Не удалось включить стратегию. Прежняя стратегия восстановлена.'
+            fi
+        fi
+        fail 'Не удалось включить стратегию и подтвердить восстановление. Проверьте обход в разделе «Помощь».' ;;
     *) fail 'Неизвестная команда SV Pocket.' ;;
 esac

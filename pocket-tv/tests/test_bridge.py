@@ -157,6 +157,39 @@ class BridgeTest(unittest.TestCase):
         self.call('apply', 'general')  # Explicit retry while running still repairs it.
         self.assertEqual(['start','restart'], (self.mod/'calls').read_text().splitlines())
 
+    def test_manual_choice_rolls_back_even_when_start_lies(self):
+        for state, rc in [('running', 7), ('running', 0), ('stopped', 0)]:
+            (self.mod/'state').write_text(state+'\n')
+            cli = self.mod/'system/bin/zapret'
+            cli.write_text(FAKE.replace('start|restart) echo running',
+                'start|restart) if [ "$(cat "$mod/config/current-strategy")" != general ]; then echo stopped > "$mod/state"; exit %s; fi; echo running' % rc))
+            self.assertNotEqual(0, self.call('apply', self.names[1], check=False).returncode)
+            self.assertEqual('general', (self.mod/'config/current-strategy').read_text().strip())
+            self.assertEqual(state, (self.mod/'state').read_text().strip())
+
+    def test_service_state_is_verified_before_and_after_testing(self):
+        cli = self.mod/'system/bin/zapret'
+        cli.write_text(FAKE.replace('stop) echo stopped', 'stop) exit 0; echo stopped'))
+        self.call('launch-test','youtube','refused-stop')
+        self.assertIn('@@STATE failed',self.done())
+        self.assertNotIn('test', (self.mod/'calls').read_text().splitlines())
+        cli.write_text(FAKE.replace('start|restart) echo running', 'start|restart) exit 0; echo running'))
+        self.call('launch-test','youtube','refused-restore')
+        out = self.done()
+        self.assertIn('@@STATE failed',out)
+        self.assertIn('@@RESTORE failed',out)
+        self.assertIn('@@RESULT OK',out)
+
+    def test_partial_or_duplicate_results_cannot_complete(self):
+        for replacement in ['     break\n   done <','     printf "@@RESULT SKIP 0 0 0 0 0 0 %s\\n" "$name"\n   done <']:
+            cli = self.mod/'system/bin/zapret'
+            cli.write_text(FAKE.replace('   done <',replacement))
+            self.call('launch-test','youtube','truncated')
+            out = self.done()
+            self.assertIn('@@STATE failed',out)
+            self.assertIn('@@RESULT OK',out)
+            self.assertIn('Неполные',out)
+
     def test_native_start_and_external_tester_do_not_race_changes(self):
         for cmd in [f'/system/bin/sh {self.mod}/system/bin/zapret start',
                     f'/system/bin/sh {self.mod}/system/bin/zapret test',
@@ -165,7 +198,7 @@ class BridgeTest(unittest.TestCase):
             self.assertNotEqual(0, self.call('apply', self.names[1], check=False).returncode)
             self.assertFalse((self.mod/'calls').exists())
             self.assertEqual('general', (self.mod/'config/current-strategy').read_text().strip())
-        (self.mod/'processes').write_text(f'PID COMMAND\n1 init\n8 /system/bin/sh -c echo {self.mod}/system/bin/zapret start\n')
+        (self.mod/'processes').write_text(f'PID COMMAND\n1 init\n8 /system/bin/sh -c echo {self.mod}/system/bin/zapret start\n10 /system/bin/sh {self.mod}/zapret/zapret.sh\n11 {self.mod}/nfqws\n')
         self.call('apply', self.names[1])
 
     def test_startup_never_executes_module_and_preserves_catalog_fingerprint(self):

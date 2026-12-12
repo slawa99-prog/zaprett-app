@@ -89,10 +89,12 @@ adb('uninstall',PKG,check=False)
 assert 'Success' in adb('install',QA)
 priv('sh','-c','mkdir -p files && touch files/qa-video-fixture files/qa-hold-commit')
 launch()
+until(lambda: any(n.get('text') == 'Открыть YouTube' for n in screen()), 20, 'Home not ready')
 screenshot('home-first-open.png')
 open_tests();tap('Подбор: YouTube');tap('Начать подбор')
-until(lambda:record().get('p')=='playing',35,'Player never opened')
-time.sleep(3);screenshot('video-visible-qa.png')
+until(lambda:record().get('p')=='playing' and record().get('clip')==1,45,'Reserve clip did not start')
+until(lambda: any(n.get('text', '').startswith('Воспроизведение  ') for n in screen()), 30, 'Playback counter missing')
+screenshot('video-visible-qa.png')
 until(lambda:record().get('p')=='commit',240,'No winner reached the module')
 pending = record()
 names = set(pending['q']) | {'BASE'}
@@ -120,7 +122,9 @@ def open_focused_strategy():
     return until(dialog_title, 10, 'OK did not open the focused strategy')
 
 try:
-    key('DPAD_LEFT'); key('DPAD_RIGHT')
+    key('DPAD_LEFT')
+    focus('Подбор', [])
+    key('DPAD_RIGHT')
     scroll_below_winner()
 finally:
     priv('rm', '-f', 'files/qa-hold-commit')

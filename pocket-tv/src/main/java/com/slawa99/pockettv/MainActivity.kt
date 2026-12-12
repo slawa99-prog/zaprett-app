@@ -160,9 +160,12 @@ class MainActivity : Activity() {
                 if (compact) textSize = 14f
                 setOnClickListener { openSection(index) }
                 setOnKeyListener { _, key, event ->
-                    if (key != KeyEvent.KEYCODE_DPAD_RIGHT) false else {
-                        if (event.action == KeyEvent.ACTION_DOWN) {
-                            if (this == navigationButton()) focusContent() else openSection(index)
+                    if (key != KeyEvent.KEYCODE_DPAD_LEFT && key != KeyEvent.KEYCODE_DPAD_RIGHT) false
+                    else {
+                        if (event.action == KeyEvent.ACTION_DOWN) when {
+                            key == KeyEvent.KEYCODE_DPAD_LEFT -> navigationButton().requestFocus()
+                            this == navigationButton() -> focusContent()
+                            else -> openSection(index)
                         }
                         true
                     }
@@ -703,6 +706,9 @@ class MainActivity : Activity() {
     }
     private fun render() {
         if (!::content.isInitialized) return
+        // Android may immediately refocus the first menu item when we disable
+        // the current control. Keep the remote in the section the user opened.
+        val previousFocus = currentFocus
         requestVideoTick()
         val m = app.module; val s = app.snapshot; val u = app.update; val r = app.release
         val idle = app.busy.isEmpty() && !app.updateRequested
@@ -880,7 +886,7 @@ class MainActivity : Activity() {
                     run?.phase == "done" -> if (page == 1) "По скорости запуска видео  ·  Выбрана ${m.selected}" else ""
                     videoBusy && run != null -> if (run.passCount >= VideoRank.MIN_PASSES)
                         "Завершаем группу и сравниваем время запуска."
-                        else "Для выбора нужно ещё ${VideoRank.MIN_PASSES - run.passCount} успешных проверок по 20 с."
+                        else "Для автовыбора нужны ${VideoRank.MIN_PASSES} стратегий с 20 секундами видео без пауз."
                     paused -> "Видеотест можно продолжить по сохранённому рейтингу."
                     !app.connected && s.id.isEmpty() -> "Откройте раздел «Помощь» для подключения модуля."
                     !m.compatible && app.connected -> "Для подбора обновите модуль Pocket в настройках."
@@ -928,9 +934,11 @@ class MainActivity : Activity() {
                 "\n\n[Показаны начало и конец. Полный журнал — в файле «Поделиться».]\n\n" + full.takeLast(28000)
             if (view.text != preview) view.text = preview
         }
-        val focused = currentFocus
-        if (focused != null && !nav.contains(focused) && (focused.visibility != View.VISIBLE || !focused.isEnabled)) {
-            controls.values.firstOrNull { it.visibility == View.VISIBLE && it.isEnabled }?.requestFocus() ?: navigationButton().requestFocus()
+        if (previousFocus != null && !nav.contains(previousFocus) &&
+            (previousFocus.visibility != View.VISIBLE || !previousFocus.isEnabled) && list?.hasFocus() != true) {
+            val next = controls.values.firstOrNull { it.visibility == View.VISIBLE && it.isEnabled }
+                ?: list?.takeIf { it.count > 0 } ?: navigationButton()
+            next.requestFocus()
         }
     }
     private fun seconds(milliseconds: Long) = String.format(Locale.forLanguageTag("ru"), "%.1f с", milliseconds / 1000.0)
@@ -997,7 +1005,11 @@ class MainActivity : Activity() {
                 row.video?.passed == true -> "20 с без остановок    ·    Старт за ${seconds(row.video.startMs)}"
                 row.video != null -> row.video.description()
                 result?.status == "SKIP" -> "Пропущена при проверке"
-                result != null && result.total > 0 -> "HTTP  ${result.httpOk}/${result.httpTotal}    ·    TLS 1.2  ${result.tls12Ok}/${result.tls12Total}    ·    TLS 1.3  ${result.tls13Ok}/${result.tls13Total}"
+                result != null && result.total > 0 -> buildList {
+                    if (result.httpTotal > 0) add("HTTP  ${result.httpOk}/${result.httpTotal}")
+                    if (result.tls12Total > 0) add("TLS 1.2  ${result.tls12Ok}/${result.tls12Total}")
+                    if (result.tls13Total > 0) add("TLS 1.3  ${result.tls13Ok}/${result.tls13Total}")
+                }.joinToString("    ·    ")
                 running && row.name == current -> "Проверяем сейчас…"
                 running -> "В очереди на проверку"
                 else -> "Нет результатов проверки"

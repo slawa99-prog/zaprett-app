@@ -153,13 +153,17 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     private fun record(mark: VideoMark) {
         val v=run ?: return
         store(v.copy(rows=v.rows + mark,phase="ready",token="")); changed(false)
-        pauseIfHidden(v.id)
+        pauseIfHidden()
     }
-    private fun pauseIfHidden(id: String) {
-        // Activity results can reach us just before MainActivity resumes. If Home won
-        // that race, don't leave the last trial running unattended.
-        main.postDelayed({ if(host==null && run?.phase=="ready" && run?.id==id)
-            stop("Видеотест приостановлен при выходе из приложения.",true) },2500)
+    private fun pauseIfHidden() {
+        // A fast failure can already have started another clip in this session.
+        // Only pause the specific result that is still waiting for the host.
+        val waiting = run ?: return
+        main.postDelayed({
+            if (host == null && run === waiting && waiting.phase == "ready") {
+                stop("Видеотест приостановлен при выходе из приложения.", true)
+            }
+        }, 2500)
     }
     fun result(token: String, status: String, start: Long, reason: String) {
         val v=run ?: return
@@ -169,7 +173,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 // Retry the SAME candidate from a fresh process; the rejected clip is not
                 // a negative score and its startup latency must not affect the comparison.
                 store(v.copy(phase="ready",clip=1,firstClipError=reason,token="",message="Пробуем резервный ролик YouTube."))
-                changed(false);pauseIfHidden(v.id)
+                changed(false);pauseIfHidden()
             }
             status=="clip_unavailable" -> {
                 val detail=if(v.firstClipError.isBlank()) reason else "основной: ${v.firstClipError}; резервный: $reason"

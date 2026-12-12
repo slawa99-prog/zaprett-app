@@ -60,7 +60,8 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
 internal data class VideoTicket(val token: String, val name: String, val index: Int, val total: Int, val network: Long, val clip: Int, val passes: Int)
 
 internal class VideoTournament(context: Context, private val worker: Executor, private val main: Handler,
-    private val command: (String, VideoRun, String) -> String, private val changed: (Boolean) -> Unit) {
+    private val command: (String, VideoRun, String) -> String, private val changed: (Boolean) -> Unit,
+    private val rejected: (String) -> Unit) {
     private val pref = context.getSharedPreferences("video_tournament", Context.MODE_PRIVATE)
     var run: VideoRun? = VideoRun.decode(pref.getString("run", null)); private set
     val damagedCheckpoint = run == null && pref.contains("run")
@@ -103,6 +104,11 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
             store(v.copy(phase="ready", owned="", message="", token="", wasOn=m.service=="running")); changed(false)
         } else { armed = s.id; changed(false) }
     }
+    fun cancelPending(session: String): Boolean {
+        if (session.isEmpty() || session != armed) return false
+        armed = ""
+        return true
+    }
     fun retryRestore() { recoveryTried = false; changed(false) }
     fun tick(s: TestSnapshot, m: ModuleInfo, available: Boolean, visible: Boolean, network: Long) {
         if (pending) return
@@ -124,9 +130,19 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 network == 0L -> "Нет активной сети для проверки видео."
                 else -> ""
             }
-            v = VideoRun(s.id,m.catalogId,m.selected,m.service=="running",candidates,network,
-                phase=if(why.isEmpty()) "ready" else "stopped", message=why)
-            store(v); armed = ""; changed(false)
+            if (why.isNotEmpty()) {
+                // Starting a retest without connectivity must not erase the last valid ranking.
+                armed = ""
+                rejected(why)
+                return
+            }
+            v = VideoRun(s.id,m.catalogId,m.selected,m.service=="running",candidates,network)
+            // A crash between separate "run" and "armed" writes used to restart a paused test.
+            check(pref.edit().putString("run", v.encode()).remove("armed").commit()) {
+                "Не удалось сохранить начало видеотеста"
+            }
+            run = v
+            changed(false)
         }
         v = run ?: return
         if (v.phase != "ready") return

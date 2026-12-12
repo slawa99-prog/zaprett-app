@@ -46,6 +46,10 @@ open class PocketApplication : Application() {
             }
             notifyChanged()
             if (refreshState) refresh()
+        },{ reason ->
+            notice = reason
+            appendLog(reason)
+            notifyChanged()
         })
     }
     private var retiringPlayer: android.os.IBinder? = null
@@ -162,6 +166,21 @@ open class PocketApplication : Application() {
             }
         }
     }
+    fun stopSelection(session: String) {
+        if (session != snapshot.id) return
+        if (video.locksControls) {
+            video.stop("Видеотест остановлен.", false)
+            return
+        }
+        // While a confirmation is open the network worker can finish. Prevent a
+        // queued video stage from starting as soon as the dialog loses focus.
+        val removed = video.cancelPending(session)
+        if (canCancel) cancelTest()
+        else if (removed) {
+            notice = "Видеотест отменён. Результаты сетевой проверки сохранены."
+            notifyChanged()
+        }
+    }
     private fun cancelTest() {
         if (!canCancel) return
         val epoch = ++stateEpoch
@@ -185,7 +204,7 @@ open class PocketApplication : Application() {
         }
     }
     fun control(command: String, argument: String = "", helpAfter: Boolean = false) {
-        if (command == "cancel-test") { cancelTest(); return }
+        if (command == "cancel-test") { stopSelection(snapshot.id); return }
         if (!changesAllowed) return
         operation(when (command) {
             "apply" -> "Включаем стратегию $argument…"

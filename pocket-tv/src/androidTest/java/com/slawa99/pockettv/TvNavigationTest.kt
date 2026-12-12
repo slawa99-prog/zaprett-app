@@ -22,6 +22,45 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class TvNavigationTest {
     private val instrument = InstrumentationRegistry.getInstrumentation()
+    @Test fun failedRetestAndDelayedStopDoNotOverwriteVideoHistory() {
+        val ctx = instrument.targetContext
+        val pref = ctx.getSharedPreferences("isolated-video-qa", android.content.Context.MODE_PRIVATE)
+        val isolated = object : android.content.ContextWrapper(ctx) {
+            override fun getSharedPreferences(name: String, mode: Int) = pref
+        }
+        val names = (1..5).map { "s" + it }
+        val success = VideoRun("r", "catalog", "s1", true, names, 123L,
+            rows=names.mapIndexed { i, name -> VideoMark(name,"pass",1000L+i) }, phase="done", winner="s1")
+        val s = TestSnapshot("r","completed",5,catalogId="catalog",
+            results=names.map { ProbeResult(it,"OK",1,1,1,1,1,1) })
+        val m = ModuleInfo("v74","running","s1",names,true,versionCode=74,catalogId="catalog")
+        val errors = mutableListOf<String>()
+        fun tournament() = VideoTournament(isolated, java.util.concurrent.Executor { it.run() },
+            android.os.Handler(android.os.Looper.getMainLooper()), { _,_,_ -> error("unexpected module operation") },
+            {}, { errors.add(it) }).also { it.attach { error("unexpected player") } }
+        try {
+            assertTrue(pref.edit().clear().putString("run",success.encode()).commit())
+            val t = tournament()
+            t.armSaved(s,m,0)
+            t.tick(s,m,true,true,0)
+            assertEquals(success,t.run)
+            assertTrue(errors.single().contains("сети"))
+            assertTrue(t.armed.isEmpty())
+            t.armSaved(s,m,123L)
+            assertFalse(t.cancelPending("stale"))
+            assertTrue(t.cancelPending("r"))
+            t.tick(s,m,true,true,123L)
+            assertEquals(success,tournament().run)
+            assertTrue(pref.edit().putString("run",success.copy(phase="paused",winner="").encode()).commit())
+            val resume = tournament()
+            assertFalse(resume.canResume(s,m,456L))
+            assertFalse(resume.canResume(s,m.copy(selected="s2"),123L))
+            assertTrue(resume.canResume(s,m,123L))
+            resume.armSaved(s,m.copy(service="stopped"),123L)
+            assertFalse(resume.run!!.wasOn)
+        } finally { pref.edit().clear().commit() }
+    }
+
     @Test fun corruptVideoCheckpointsDoNotCrashOrAutoApply() {
         val run = VideoRun("session","catalog","A",true,listOf("A","B"),123L,
             rows=listOf(VideoMark("A","pass",2300)),phase="paused")

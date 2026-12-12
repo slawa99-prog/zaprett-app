@@ -63,10 +63,7 @@ def tap(label):
 def launch():sh('am','start','-W','-n',PKG+'/.MainActivity')
 def open_tests():
     key('DPAD_LEFT')
-    focus('Настройки',['DPAD_DOWN']*3+['DPAD_UP']*2);key('DPAD_CENTER')
-    key('DPAD_RIGHT')
-    focus('Расширенные настройки',['DPAD_DOWN']*4);key('DPAD_CENTER')
-    focus('Подбор стратегий',['DPAD_DOWN']*3);key('DPAD_CENTER')
+    focus('Подбор',['DPAD_DOWN']*3+['DPAD_UP']*3);key('DPAD_CENTER')
 def screenshot(name):
     pic=Path('pocket-tv/screenshots')/name;pic.parent.mkdir(exist_ok=True)
     pic.write_bytes(subprocess.check_output(['adb','exec-out','screencap','-p']))
@@ -146,9 +143,12 @@ until(lambda: lower_rows_visible(visible_strategy_titles(names)), 15, 'Status re
 assert open_focused_strategy() == manual_choice, 'Status refresh moved the remote focus'
 key('BACK')
 note('Winner revealed at the top after a scrolled commit. Remote OK opened it; manual scrolling survived foreground refresh.')
-sh('am','force-stop',PKG);launch();open_tests()
+sh('am','force-stop',PKG);launch()
+until(lambda: any(n.get('text') == 'Открыть YouTube' for n in screen()), 20, 'Ready state not restored on Home')
+screenshot('home-video-passed.png')
+open_tests()
 assert record()['win']==best
-tap('Подбор: YouTube');tap('Только видеотест')
+tap('Только видеотест');tap('Запустить')
 until(lambda:(lambda r:r.get('p')=='playing' and r.get('clip')==1)(record()),45,'Saved ranking not reusable')
 time.sleep(2);sh('input','keyevent','KEYCODE_HOME')
 until(lambda:record().get('p')=='paused',15,'Leaving visible player failed to restore')
@@ -167,7 +167,7 @@ note('One pass across eight candidates. No second commit, previous winner restor
 # Upstream YouTube is outside CI control. Do not silently substitute local media
 # or label a blocked embed, timeout or rate limit as a successful real playback.
 sh('am','force-stop',PKG); priv('touch','files/qa-real-player')
-launch();open_tests();tap('Подбор: YouTube');tap('Только видеотест')
+launch();open_tests();tap('Только видеотест');tap('Запустить')
 until(lambda:record().get('p') in ('playing','switch'),30,'Shipping player not started')
 until(lambda:record().get('p') in ('done','stopped','recover','paused'),180,'Shipping player did not return')
 live=record()

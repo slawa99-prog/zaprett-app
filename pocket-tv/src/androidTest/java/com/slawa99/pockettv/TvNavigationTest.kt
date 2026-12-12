@@ -178,13 +178,22 @@ class TvNavigationTest {
         fun expectFocus(tag: String) {
             instrument.runOnMainSync { assertEquals("Remote focus", tag, activity.currentFocus?.tag) }
         }
-        instrument.runOnMainSync { tagged(activity, "home_primary").requestFocus() }
+        expectFocus("home_primary")
         screenshot(activity, "00-home-primary")
-        key(KeyEvent.KEYCODE_DPAD_DOWN)
-        instrument.runOnMainSync { assertEquals("home_help", activity.currentFocus?.tag) }
-        key(KeyEvent.KEYCODE_DPAD_DOWN)
-        instrument.runOnMainSync { assertEquals("home_smarttube", activity.currentFocus?.tag) }
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("home_smarttube")
+        key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("home_test")
+        key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("home_help")
+        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("home_test")
+        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("home_primary")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("home_test")
         screenshot(activity, "00-after-down")
+        key(KeyEvent.KEYCODE_DPAD_CENTER); expectFocus("test_youtube")
+        key(KeyEvent.KEYCODE_BACK); expectFocus("home_test")
+        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("home_smarttube")
+        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("nav_0")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("nav_2")
+        key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("test_youtube")
+        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("nav_2")
 
         click("nav_6"); key(KeyEvent.KEYCODE_DPAD_RIGHT)
         instrument.runOnMainSync {
@@ -263,7 +272,11 @@ class TvNavigationTest {
         // Settings. Use real D-pad events, not requestFocus(), for these routes.
         expectFocus("test_youtube")
         key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("test_all")
-        key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("test_all") // Stop is disabled.
+        key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("video_only")
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue(instrument.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("сохранённому рейтингу").isNotEmpty())
+        key(KeyEvent.KEYCODE_BACK); waitForWindow(activity)
+        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("test_all")
         key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("test_youtube")
         screenshot(activity, "02-youtube-focused")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -274,7 +287,7 @@ class TvNavigationTest {
         // Dialog dismissal can leave the activity without window focus even
         // after the event queue is idle; the next D-pad event would be lost.
         waitForWindow(activity)
-        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("nav_6")
+        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("nav_2")
         key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("test_youtube")
         key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("test_all")
         key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("strategy_list")
@@ -294,10 +307,17 @@ class TvNavigationTest {
         instrument.runOnMainSync { assertTrue(results.firstVisiblePosition > 0) }
         var selectedResult = 0
         instrument.runOnMainSync { selectedResult = results.selectedItemPosition }
-        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("nav_6")
+        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("nav_2")
         key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("strategy_list")
         waitForList(results)
         instrument.runOnMainSync { assertEquals(selectedResult, results.selectedItemPosition) }
+
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        waitForList(results)
+        instrument.runOnMainSync {
+            assertEquals(0, results.firstVisiblePosition)
+            assertEquals(0, results.selectedItemPosition)
+        }
 
         val completed = fake.snapshot
         instrument.runOnMainSync { fake.snapshot = completed.copy(id = "empty-test", status = "idle", results = emptyList()); app.refresh() }
@@ -315,7 +335,7 @@ class TvNavigationTest {
         instrument.runOnMainSync { results.requestFocus(); results.setSelection(0) }
         waitForList(results)
         key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("cancel")
-        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("nav_6")
+        key(KeyEvent.KEYCODE_DPAD_LEFT); expectFocus("nav_2")
         key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("cancel")
         key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("strategy_list")
         waitForList(results)

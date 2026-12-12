@@ -11,7 +11,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -30,6 +34,8 @@ class MainActivity : Activity() {
     private lateinit var content: FrameLayout
     private lateinit var status: TextView
     private lateinit var title: TextView
+    private lateinit var moduleVersion: TextView
+    private lateinit var remoteHint: TextView
     private val nav = mutableListOf<Button>()
     private val controls = mutableMapOf<String, Button>()
     private var page = 0
@@ -41,7 +47,16 @@ class MainActivity : Activity() {
     // A video-only retest reuses the network session ID and may elect the same winner.
     // Each completion produces a new immutable VideoRun, retained across status refreshes.
     private val shownVideoResultByPage = mutableMapOf<Int, VideoRun>()
-    private fun navigationButton() = nav[when (page) { 0 -> 0; 5 -> 1; else -> 2 }]
+    private val sections = listOf(0, 2, 5, 6)
+    private fun navigationButton() = nav[sections.indexOf(page).takeIf { it >= 0 } ?: sections.lastIndex]
+    private fun openSection(index: Int) {
+        if (page != index) {
+            rememberPosition()
+            backStack.clear()
+            showPage(index, remember = false)
+        }
+        focusContent()
+    }
     private fun rememberPosition() {
         if (!nav.contains(currentFocus)) (currentFocus?.tag as? String)?.let { focusByPage[page] = it }
         list?.let { selectionByPage[page] = it.selectedItemPosition.coerceAtLeast(0) }
@@ -120,47 +135,84 @@ class MainActivity : Activity() {
         // TV has no software navigation bar. Immersive mode can put Android's
         // first-run confirmation above the app and intercept remote input.
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; background = AmbientBackground()
-            setPadding(dp(24), dp(20), dp(24), dp(16))
+        val compact = resources.configuration.screenWidthDp < 850
+        val root = LinearLayout(this).apply { background = AmbientBackground() }
+        val rail = vertical().apply {
+            setBackgroundColor(PocketColors.rail)
+            setPadding(dp(if (compact) 10 else 16), dp(24), dp(12), dp(20))
         }
-        val rail = vertical().apply { setPadding(0, 0, dp(14), 0) }
-        rail.addView(brandLogo().apply { tag = "app_name" }, LinearLayout.LayoutParams(-1, dp(30)))
-        rail.addView(label(getString(R.string.app_tagline), 12, muted).apply { setPadding(0, dp(5), 0, dp(20)) })
-        listOf(0 to "Главная", 5 to "Помощь", 6 to "Настройки").forEach { (index, name) ->
-            val icon = when (index) { 0 -> PocketIcon.HOME; 5 -> PocketIcon.HELP; else -> PocketIcon.SETTINGS }
+        rail.addView(brandLogo().apply { tag = "app_name" }, LinearLayout.LayoutParams(-1, dp(25)).apply {
+            marginStart = dp(8); marginEnd = dp(6)
+        })
+        rail.addView(label(getString(R.string.app_tagline), if (compact) 10 else 12, muted).apply {
+            setPadding(dp(8), dp(5), 0, dp(if (compact) 14 else 26))
+        })
+        sections.forEach { index ->
+            val icon = when (index) {
+                0 -> PocketIcon.HOME
+                2 -> PocketIcon.SEARCH
+                5 -> PocketIcon.HELP
+                else -> PocketIcon.SETTINGS
+            }
             val button = PocketButton(this, icon, navigation = true).apply {
                 id = View.generateViewId()
-                text = name; setOnClickListener { backStack.clear(); showPage(index, remember = false) }
+                text = pageNames[index]
+                if (compact) textSize = 14f
+                setOnClickListener { openSection(index) }
+                setOnKeyListener { _, key, event ->
+                    if (key != KeyEvent.KEYCODE_DPAD_RIGHT) false else {
+                        if (event.action == KeyEvent.ACTION_DOWN) {
+                            if (this == navigationButton()) focusContent() else openSection(index)
+                        }
+                        true
+                    }
+                }
                 tag = "nav_$index"; gravity = Gravity.CENTER_VERTICAL or Gravity.START
             }
-            nav.add(button); rail.addView(button, rowParams())
+            nav.add(button); rail.addView(button, rowParams().apply { bottomMargin = dp(4) })
         }
         rail.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
-        rail.addView(label("↑ ↓  Перемещение\nOK  Выбрать\n←  Разделы", 12, muted).apply { setPadding(0, dp(14), 0, 0) })
-        rail.addView(label(getString(R.string.app_version, BuildConfig.VERSION_NAME), 11, muted).apply {
-            tag = "app_version"; setPadding(0, dp(14), 0, 0)
+        remoteHint = label("", 12, muted).apply {
+            setLineSpacing(dp(5).toFloat(), 1f)
+            setPadding(dp(9), 0, 0, 0)
+        }
+        rail.addView(remoteHint)
+        rail.addView(label(getString(R.string.app_version, BuildConfig.VERSION_NAME), 11, PocketColors.disabled).apply {
+            tag = "app_version"; setPadding(dp(9), dp(16), 0, 0)
         })
-        root.addView(rail, LinearLayout.LayoutParams(dp(174), -1))
-        root.addView(View(this).apply { setBackgroundColor(Color.argb(75, 89, 131, 152)) },
-            LinearLayout.LayoutParams(dp(1), -1).apply { marginEnd = dp(17) })
-        val body = vertical()
-        title = label("Главная", 27, ink, true)
-        body.addView(title, rowParams().apply { bottomMargin = dp(12) })
+        root.addView(rail, LinearLayout.LayoutParams(dp(if (compact) 165 else 188), -1))
+        root.addView(View(this).apply { setBackgroundColor(Color.argb(35, 155, 181, 216)) },
+            LinearLayout.LayoutParams(1, -1))
+        val inset = dp(if (compact) 15 else 24)
+        val body = vertical().apply { setPadding(inset, dp(17), inset, dp(13)) }
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        title = label("", if (compact) 22 else 26, ink, true).apply {
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        }
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        moduleVersion = label("", 13, muted)
+        header.addView(moduleVersion)
+        header.addView(TextClock(this).apply {
+            format12Hour = "HH:mm"; format24Hour = "HH:mm"
+            textSize = 17f; setTextColor(ink)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(18), 0, 0, 0)
+        })
+        body.addView(header, rowParams().apply { bottomMargin = dp(14) })
         status = label("", 14, muted).apply {
             maxLines = 3; ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(10), dp(7), dp(10), dp(7))
             background = PocketSurface(resources.displayMetrics.density)
             setOnClickListener { if (app.error.isNotEmpty()) showError() }
         }
-        body.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(10) })
+        body.addView(status, rowParams())
         content = FrameLayout(this)
         body.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(body, LinearLayout.LayoutParams(0, -1, 1f))
         setContentView(root)
         savedInstanceState?.getIntArray("back_stack")?.let { backStack.addAll(it.toList()) }
         showPage(if (intent.getBooleanExtra("updates", false)) 7 else savedInstanceState?.getInt("page") ?: 0, remember = false)
-        navigationButton().requestFocus()
+        if (page == 0) focusContent() else navigationButton().requestFocus()
     }
     override fun onResume() {
         super.onResume(); resumed=true; app.video.attach(::showVideo); app.observe(observer)
@@ -198,7 +250,7 @@ class MainActivity : Activity() {
     }
     private fun rowParams() = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
     private fun addControl(parent: LinearLayout, key: String, caption: String, action: () -> Unit): Button {
-        val b = PocketButton(this, controlIcon(key), prominent = key in setOf("install_update", "reboot_update"),
+        val b = PocketButton(this, controlIcon(key), prominent = key in setOf("install_update", "reboot_update", "video_yes"),
             arrow = key.startsWith("home_") || key.startsWith("open_")).apply {
             id = View.generateViewId(); text = caption; tag = key
             setOnClickListener { action() }
@@ -237,7 +289,7 @@ class MainActivity : Activity() {
             heroEmblem = HeroEmblem(this, icon)
             row.addView(heroEmblem, LinearLayout.LayoutParams(dp(112), dp(96)).apply { marginStart = dp(12) })
         }
-        parent.addView(row, rowParams().apply { bottomMargin = dp(14) })
+        parent.addView(row, rowParams().apply { bottomMargin = dp(12) })
         return text
     }
     private fun scrolling(parent: ViewGroup, inner: View): ScrollView = ScrollView(this).apply {
@@ -251,6 +303,8 @@ class MainActivity : Activity() {
         controls.clear(); content.removeAllViews(); info = null; subtitle = null; heroEmblem = null
         progressTitle = null; progressCount = null; progress = null; list = null; adapter = null; journal = null
         title.text = pageNames[page]
+        remoteHint.text = if (page == 1 || page == 2) "OK   Подробнее\n→    К началу списка\n←    Меню"
+            else "OK   Выбрать\n←    Меню"
         nav.forEach { b ->
             val i = b.tag.toString().substringAfter('_').toInt()
             b.text = pageNames[i]; b.isSelected = b == navigationButton()
@@ -274,28 +328,108 @@ class MainActivity : Activity() {
     }
     private fun buildHome() {
         val body = vertical()
-        val hero = hero(body, PocketIcon.POWER)
-        info = label("", 26, ink, true); hero.addView(info)
-        subtitle = label("", 14, muted).apply { setPadding(0, dp(10), 0, 0) }; hero.addView(subtitle)
-        addControl(body, "home_primary", "Открыть YouTube") {
-            when {
-                app.update.blocksChanges -> { showPage(7); focusContent() }
-                app.snapshot.active -> { showPage(2); focusContent() }
-                !app.connected -> { showPage(5); focusContent(); app.diagnose() }
-                app.module.service != "running" -> app.control("start")
-                else -> openVideo(false)
+        val compact = resources.configuration.screenWidthDp < 850
+        val inset = dp(if (compact) 18 else 24)
+        val cover = LinearLayout(this).apply {
+            background = HomeCover(this@MainActivity)
+            minimumHeight = dp((resources.configuration.screenHeightDp * .41f).toInt().coerceIn(186, 258))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(inset, dp(18), inset, dp(18))
+        }
+        val copy = vertical()
+        info = label("", if (compact) 23 else 30, ink, true).apply {
+            letterSpacing = -.02f
+            maxLines = 2
+        }
+        subtitle = label("", if (compact) 14 else 15, muted).apply {
+            setLineSpacing(dp(5).toFloat(), 1f)
+            ellipsize = TextUtils.TruncateAt.END
+            maxLines = 3
+        }
+        copy.addView(info, rowParams())
+        copy.addView(subtitle, rowParams().apply { bottomMargin = dp(18) })
+        val primary = PocketButton(this, PocketIcon.YOUTUBE, prominent = true).apply {
+            id = View.generateViewId()
+            tag = "home_primary"
+            textSize = if (compact) 15f else 17f
+            setOnClickListener {
+                when {
+                    app.update.blocksChanges -> { showPage(7); focusContent() }
+                    app.snapshot.active || app.video.locksControls -> { showPage(2); focusContent() }
+                    !app.connected -> { showPage(5); focusContent(); app.diagnose() }
+                    app.module.service != "running" -> app.control("start")
+                    else -> openVideo(false)
+                }
             }
-        }.apply { textSize = 19f; minimumHeight = dp(56) }
-        addControl(body, "home_help", "YouTube не работает") { showPage(5); focusContent(); app.diagnose() }
-        addControl(body, "home_smarttube", "Открыть SmartTube") { openVideo(true) }
-        addControl(body, "home_test", "Посмотреть ход подбора") { showPage(2); focusContent() }
-        addControl(body, "home_update", "Доступно обновление обхода") { showPage(7); focusContent() }
-        body.addView(label("Обход запускается вместе с приставкой, если модуль включён в Magisk.", 13, muted).apply { setPadding(0, dp(8), 0, 0) })
-        wireVerticalButtons(body); scrolling(content, body)
+        }
+        controls["home_primary"] = primary
+        copy.addView(primary, LinearLayout.LayoutParams(-2, -2))
+        cover.addView(copy, LinearLayout.LayoutParams(0, -2, if (compact) .66f else .60f))
+        cover.addView(View(this), LinearLayout.LayoutParams(0, 1, if (compact) .34f else .40f))
+        body.addView(cover, rowParams().apply { bottomMargin = dp(16) })
+
+        val shortcuts = LinearLayout(this).apply { isBaselineAligned = false }
+        fun shortcut(key: String, caption: String, accent: Int, action: () -> Unit): PocketButton {
+            val tile = PocketButton(this, controlIcon(key), tileAccent = accent).apply {
+                id = View.generateViewId()
+                text = caption
+                tag = key
+                if (compact) textSize = 14f
+                setOnClickListener { action() }
+            }
+            controls[key] = tile
+            shortcuts.addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                if (shortcuts.childCount > 0) marginStart = dp(9)
+            })
+            return tile
+        }
+        body.addView(label("Быстрые действия", 17, ink, true), rowParams())
+        val tiles = listOf(
+            shortcut("home_smarttube", "SmartTube", PocketColors.blue) { openVideo(true) },
+            shortcut("home_test", "Подбор стратегий", mint) { showPage(2); focusContent() },
+            shortcut("home_help", "YouTube не работает", PocketColors.violet) {
+                showPage(5); focusContent(); app.diagnose()
+            }
+        )
+        body.addView(shortcuts, rowParams().apply { bottomMargin = dp(12) })
+        val update = addControl(body, "home_update", "Доступно обновление обхода") { showPage(7); focusContent() }
+        var lastTile: Button = tiles.first()
+        primary.setOnKeyListener { _, key, event ->
+            if (key != KeyEvent.KEYCODE_DPAD_DOWN) false else {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    if (!lastTile.requestFocus()) tiles.first().requestFocus()
+                }
+                true
+            }
+        }
+        tiles.forEachIndexed { index, tile ->
+            tile.setOnFocusChangeListener { _, focused -> if (focused) lastTile = tile }
+            tile.setOnKeyListener { _, key, event ->
+                val target = when (key) {
+                    KeyEvent.KEYCODE_DPAD_UP -> primary
+                    KeyEvent.KEYCODE_DPAD_DOWN -> update
+                    KeyEvent.KEYCODE_DPAD_LEFT -> tiles.getOrNull(index - 1)
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> tiles.getOrNull(index + 1)
+                    else -> return@setOnKeyListener false
+                }
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    if (target == null && key == KeyEvent.KEYCODE_DPAD_LEFT) focusNavigation()
+                    else if (target?.isShown == true && target.isEnabled) target.requestFocus()
+                }
+                true
+            }
+        }
+        update.setOnKeyListener { _, key, event ->
+            if (key != KeyEvent.KEYCODE_DPAD_UP) false else {
+                if (event.action == KeyEvent.ACTION_DOWN) lastTile.requestFocus()
+                true
+            }
+        }
+        scrolling(content, body)
     }
     private fun buildHelp() {
         val body = vertical()
-        val hero = hero(body)
+        val hero = hero(body, PocketIcon.HELP)
         info = label("", 23, ink, true); hero.addView(info, rowParams())
         subtitle = label("", 15, muted); hero.addView(subtitle)
         addControl(body, "diagnose", "Проверить подключение и обход") { app.diagnose() }
@@ -322,19 +456,21 @@ class MainActivity : Activity() {
     }
     private fun buildSettings() {
         val body = vertical()
-        body.addView(label("Обновления и дополнительные возможности", 16, muted), rowParams())
+        body.addView(label("Обновления", 15, mint, true), rowParams())
         addControl(body, "open_updates", "Обновление обхода YouTube") { showPage(7); focusContent() }
         addControl(body, "auto_update_check", "") { app.automaticUpdateCheck = !app.automaticUpdateCheck }
+        body.addView(label("Система", 15, mint, true).apply { setPadding(0, dp(10), 0, 0) }, rowParams())
         addControl(body, "open_advanced", "Расширенные настройки") { showPage(8); focusContent() }
         addControl(body, "open_about", "О приложении и первый запуск") { showPage(4); focusContent() }
         wireVerticalButtons(body); scrolling(content, body)
     }
     private fun buildAdvanced() {
         val body = vertical()
-        body.addView(label("Оригинальные названия стратегий и подробные результаты", 15, muted), rowParams())
+        body.addView(label("Стратегии и диагностика", 15, mint, true), rowParams())
         addControl(body, "open_strategies", "Стратегии") { showPage(1); focusContent() }
         addControl(body, "open_tests", "Подбор стратегий") { showPage(2); focusContent() }
         addControl(body, "open_log", "Журнал и диагностика") { showPage(3); focusContent(); app.readLog() }
+        body.addView(label("Управление обходом", 15, mint, true).apply { setPadding(0, dp(10), 0, 0) }, rowParams())
         addControl(body, "start", "Включить обход") { app.control("start") }
         addControl(body, "stop", "Выключить обход") { app.control("stop") }
         addControl(body, "restart", "Перезапустить обход") { app.control("restart") }
@@ -414,36 +550,52 @@ class MainActivity : Activity() {
         val actionButtons = mutableListOf<Button>()
         var lastAction: Button? = null
         if (testPage) {
-            progressTitle = label("", 17, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+            progressTitle = label("", 18, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
             body.addView(progressTitle, rowParams())
             progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 progressTintList = ColorStateList.valueOf(mint); indeterminateTintList = ColorStateList.valueOf(mint)
             }
             body.addView(progress, LinearLayout.LayoutParams(-1, dp(7)).apply { bottomMargin = dp(8) })
-            progressCount = label("", 14, muted)
-            body.addView(progressCount, rowParams())
+            progressCount = label("", 14, muted).apply { maxLines = 2 }
+            body.addView(progressCount, rowParams().apply { bottomMargin = dp(12) })
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            listOf("test_youtube" to "Подбор: YouTube", "test_all" to "Все сервисы", "cancel" to "Остановить").forEach { (key, caption) ->
-                val b = button(caption) { if (key == "cancel") confirmStop() else confirmTest(if (key == "test_all") "all" else "youtube") }.apply { tag = key }
+            val actionsByKey = listOf("test_youtube" to "Подбор: YouTube", "test_all" to "Все сервисы",
+                "video_only" to "Только видеотест", "cancel" to "Остановить")
+            actionsByKey.forEach { (key, caption) ->
+                val b = button(caption) {
+                    when (key) {
+                        "cancel" -> confirmStop()
+                        "video_only" -> confirmVideoOnly()
+                        "test_all" -> confirmTest("all")
+                        else -> confirmTest("youtube")
+                    }
+                }.apply {
+                    tag = key
+                    minHeight = dp(44)
+                    minimumHeight = dp(44)
+                    if (resources.configuration.screenWidthDp < 850) textSize = 14f
+                }
                 controls[key] = b
                 actionButtons.add(b)
-                actions.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(7) })
+                actions.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (actions.childCount > 0) marginStart = dp(6)
+                })
             }
             body.addView(actions, rowParams())
         } else {
             val b = addControl(body, "open_tests", "Подбор по всему каталогу Pocket") { showPage(2); controls["test_youtube"]?.requestFocus() }
             actionButtons.add(b)
         }
-        subtitle = label("", 14, muted).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
+        subtitle = label("", 13, muted).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
         body.addView(subtitle, rowParams())
         val lv = ListView(this).apply {
             id = View.generateViewId(); tag = "strategy_list"
-            divider = null; dividerHeight = dp(8); isFocusable = true
+            divider = null; dividerHeight = dp(5); isFocusable = true
             defaultFocusHighlightEnabled = false
             setPadding(dp(3), dp(3), dp(3), dp(3)); clipToPadding = false
             selector = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_focused), shape(Color.TRANSPARENT, mint))
-                addState(intArrayOf(android.R.attr.state_pressed), shape(Color.TRANSPARENT, mint))
+                addState(intArrayOf(android.R.attr.state_focused), shape(Color.argb(12, 125, 216, 255), ink))
+                addState(intArrayOf(android.R.attr.state_pressed), shape(Color.argb(12, 125, 216, 255), ink))
                 addState(intArrayOf(), shape(Color.TRANSPARENT))
             }
             setDrawSelectorOnTop(true)
@@ -486,6 +638,12 @@ class MainActivity : Activity() {
                     if (event.action == KeyEvent.ACTION_DOWN) focusNavigation()
                     true
                 }
+                key == KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && lv.count > 0) {
+                        lv.setSelectionFromTop(0, 0)
+                    }
+                    true
+                }
                 key == KeyEvent.KEYCODE_DPAD_UP && lv.selectedItemPosition <= 0 -> {
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         val target = lastAction?.takeIf { it.isEnabled && it.isShown }
@@ -524,9 +682,20 @@ class MainActivity : Activity() {
     private fun buildAbout() {
         val body = vertical()
         body.addView(brandLogo(), LinearLayout.LayoutParams(dp(210), dp(38)).apply { bottomMargin = dp(8) })
-        body.addView(label("Приложение от мастера Святослава для удобной настройки обхода на Android TV.", 16, mint), rowParams())
-        body.addView(label("Для первого запуска:\n1. Установите модуль Zapret Pocket через Magisk и перезагрузите приставку.\n2. Разрешите SV Pocket права суперпользователя.\n3. Откройте «Настройки → Расширенные настройки → Подбор» и запустите проверку каталога.\n4. Выберите результат: приложение сохранит стратегию и перезапустит сервис.", 16), rowParams())
-        body.addView(label("Каталог читается из установленного модуля. Отдельно скачивать стратегии не нужно. Команды сверены с исходниками Pocket v71–v74; ранние версии без маркеров результатов потребуется обновить.\n\nПодбор может длиться несколько часов. Закрытие приложения его не останавливает; перезагрузка приставки прерывает проверку. Частичные результаты сохраняются. После проверки возвращается прежнее состояние сервиса.\n\nНе запускайте одновременно второй модуль Zapret или тестер в терминале/WebUI. При смене провайдера запустите новый подбор: сохранённая оценка относится к предыдущей проверке.\n\nРейтинг основан на ответах сетевых проб Pocket. Дополнительные проверки модуля доступны в журнале. После сетевого подбора YouTube приложение на открытом экране сравнивает ролик во встроенном плеере группами по пять. Приложение ищет хотя бы ${VideoRank.MIN_PASSES} разных стратегий, на которых ролик шёл 20 секунд без остановок. Оно завершает текущую группу и включает ту из всех прошедших, с которой видео стартовало быстрее всего. При равном времени действует сетевой рейтинг. Если успешных стратегий меньше, сохраняется прежний выбор. Проверка в отдельных YouTube и SmartTube остаётся доступной.\n\nОбновить установленный модуль можно в разделе «Настройки → Обновление обхода». Установка начинается после подтверждения и завершается перезагрузкой. Приложение не является официальным клиентом sevcator.", 14, muted), rowParams())
+        body.addView(label("Android TV   ·   ${getString(R.string.app_tagline)}", 15, muted), rowParams())
+        fun section(name: String, description: String) {
+            val block = vertical().apply {
+                background = PocketSurface(resources.displayMetrics.density)
+                setPadding(dp(18), dp(14), dp(18), dp(14))
+            }
+            block.addView(label(name, 17, mint, true), rowParams())
+            block.addView(label(description, 15, ink))
+            body.addView(block, rowParams())
+        }
+        section("Первый запуск", "1. Установите Zapret Pocket в Magisk и перезагрузите приставку.\n2. Разрешите SV Pocket доступ суперпользователя.\n3. В меню «Подбор» выберите YouTube и запустите проверку.\n4. Когда появится результат, откройте YouTube с главной.")
+        section("Как проходит подбор", "Проверка сети может занять несколько часов. Её можно свернуть. Перезагрузка прервёт подбор, а готовые результаты сохранятся. Не запускайте одновременно другой модуль обхода или тестер Pocket.\n\nДля видеотеста оставьте приложение открытым. Ролик должен идти 20 секунд без пауз на ${VideoRank.MIN_PASSES} разных стратегиях. Закончив группу, приложение выберет самый быстрый старт. При равном времени учитывается сетевой рейтинг. Если успешных проверок меньше, сохранится прежний выбор.")
+        section("Как читать результаты", "Оценка сети показывает успешные проверки HTTP и TLS. Это отдельный результат от воспроизведения видео. Кнопка OK открывает подробности стратегии, а стрелка вправо возвращает к началу списка. Если сменился провайдер, повторите подбор.")
+        section("Модуль и обновления", "Приложение читает каталог установленного модуля Pocket. Команды проверены с версиями 71–74. Обновление доступно в настройках и устанавливается после подтверждения. Для завершения перезагрузите приставку. Автозапуском управляет Magisk.\n\nSV Pocket — независимое приложение для Android TV.")
         scrolling(content, body).apply {
             tag = "about_scroll"; isFocusable = true; isFocusableInTouchMode = true
             nextFocusLeftId = navigationButton().id
@@ -538,6 +707,7 @@ class MainActivity : Activity() {
         val m = app.module; val s = app.snapshot; val u = app.update; val r = app.release
         val idle = app.busy.isEmpty() && !app.updateRequested
         val canControl = app.changesAllowed && m.error.isEmpty()
+        moduleVersion.text = if (app.connected && m.version.isNotBlank()) "Модуль ${m.version}" else ""
         val awaiting = app.awaitingVideo
         val vr = app.video.run
         status.text = when {
@@ -547,22 +717,24 @@ class MainActivity : Activity() {
             vr?.phase == "commit" -> "Включаем победителя: ${vr.owned}…"
             app.cancelInFlight -> "Отправляем команду остановки…"
             s.active && s.cancelRequested -> s.headline()
+            page == 0 && app.busy == "Проверяем состояние обхода…" -> ""
             app.busy.isNotEmpty() -> app.busy
             app.error.isNotEmpty() -> "Не удалось выполнить действие. OK — подробности"
             u.installing -> "Обновление устанавливается. Не отключайте питание приставки."
             u.pending && page != 7 -> "Обновление готово. Завершите его в разделе «Обновление обхода»."
             s.restore == "failed" && m.service != "running" -> "Обход не восстановился после подбора. Откройте помощь."
+            (page == 1 || page == 2) && app.notice == s.headline() -> ""
             else -> app.notice
         }
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
-        status.setTextColor(if (app.error.isNotEmpty()) Color.rgb(255, 199, 164) else muted)
+        status.setTextColor(if (app.error.isNotEmpty()) PocketColors.warning else muted)
         status.isFocusable = app.error.isNotEmpty(); status.isClickable = app.error.isNotEmpty()
         fun visible(key: String, value: Boolean) { controls[key]?.visibility = if (value) View.VISIBLE else View.GONE }
         controls.forEach { (key, b) ->
             b.isEnabled = when (key) {
                 "start", "stop", "restart", "help_repair" -> canControl
                 "fast_start" -> canControl && m.fastStart in setOf("on", "off")
-                "test_youtube", "test_all" -> canControl && m.compatible && m.strategies.isNotEmpty()
+                "test_youtube", "test_all", "video_only" -> canControl && m.compatible && m.strategies.isNotEmpty()
                 "cancel" -> app.canCancel || app.video.locksControls && vr?.phase !in setOf("restore","commit")
                 "refresh", "read_log", "diagnose" -> idle && !u.installing
                 "video_yes" -> canControl && m.service == "running" && m.selected.isNotEmpty()
@@ -572,12 +744,16 @@ class MainActivity : Activity() {
                 "check_update" -> !app.checkingUpdates && !app.updateRequested && !u.installing
                 "install_update" -> canControl && r != null && r.versionCode > m.versionCode && r.minAppVersion <= BuildConfig.VERSION_CODE
                 "reboot_update" -> idle && u.pending && !s.active
-                "home_primary", "home_help" -> idle
+                "home_help" -> idle
                 else -> true
             }
         }
         controls["cancel"]?.text = if(vr?.phase=="recover") "Восстановить" else "Остановить"
-        controls["auto_update_check"]?.text = "Проверять обновления при открытии: " + if (app.automaticUpdateCheck) "включено" else "выключено"
+        (controls["auto_update_check"] as? PocketButton)?.apply {
+            text = "Проверять обновления при запуске"
+            toggle = app.automaticUpdateCheck
+            contentDescription = "$text · " + if (app.automaticUpdateCheck) "включено" else "выключено"
+        }
         controls["fast_start"]?.text = when {
             !app.connected -> "Режим запуска: ожидаем данные модуля"
             m.fastStart !in setOf("on", "off") -> "Быстрый запуск: нужен совместимый Pocket 71–74"
@@ -587,44 +763,63 @@ class MainActivity : Activity() {
             else -> "Обычный запуск · Включить автоматический быстрый запуск"
         }
         if (page == 0) {
-            heroEmblem?.apply {
-                kind = when { u.blocksChanges -> PocketIcon.DOWNLOAD; s.active -> PocketIcon.SEARCH; else -> PocketIcon.POWER }
-                accent = if (m.service == "running" || u.blocksChanges || s.active) mint else muted
-            }
+            val picking = s.active || app.video.locksControls
+            val run = vr?.takeIf { app.video.matches(s, m) }
+            val passed = run?.rows?.firstOrNull { it.name == m.selected && it.passed }
             info?.text = when {
                 u.pending -> "Обновление готово"
                 u.installing || app.updateRequested -> "Обновляем обход"
-                s.active -> "Идёт подбор стратегий"
+                picking -> "Идёт подбор"
                 !app.connected && !idle -> "Проверяем обход…"
-                !app.connected -> "Нужно настроить обход"
+                !app.connected -> "Настройка обхода"
                 m.service == "running" -> "Обход включён"
                 m.service == "stopped" -> "Обход выключен"
-                else -> "Обходу нужна помощь"
+                else -> "Нужна проверка"
             }
             subtitle?.text = when {
                 u.pending -> "Перезагрузите приставку, чтобы завершить установку."
-                s.active -> "Обработано ${s.completed} из ${s.total}. Можно открыть ход проверки."
-                !app.connected -> "Нажмите «Настроить обход» — приложение подскажет следующий шаг."
-                else -> "Стратегия: ${m.selected.ifEmpty { "не выбрана" }}\n" +
-                    if (app.selectedConfirmed) "Вы подтвердили видео ${formatTime(app.confirmedAt / 1000)}. При смене сети проверьте снова."
-                    else "Воспроизведение видео ещё не подтверждено."
+                u.installing || app.updateRequested -> "Дождитесь окончания установки."
+                s.active -> "Проверено стратегий  ${s.completed} из ${s.total}"
+                app.video.locksControls -> "Видеотест  ·  Прошли проверку  ${run?.passCount ?: 0}"
+                !app.connected && !idle -> "Подключаемся к модулю Pocket"
+                !app.connected -> "Проверьте модуль и разрешение Magisk."
+                else -> {
+                    val detail = when {
+                        m.service == "stopped" -> "Включите обход для просмотра видео"
+                        app.selectedConfirmed -> "Видео подтверждено  ·  ${formatTime(app.confirmedAt / 1000)}"
+                        passed != null -> "Видеотест пройден  ·  Старт за ${seconds(passed.startMs)}"
+                        run?.rows?.any { it.name == m.selected } == true -> "Видео не прошло последнюю проверку"
+                        else -> "Видео ещё не проверено"
+                    }
+                    val name = m.selected.ifEmpty { "не выбрана" }
+                    SpannableStringBuilder("Стратегия   ").apply {
+                        val start = length
+                        append(name)
+                        setSpan(ForegroundColorSpan(mint), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        append("\n").append(detail)
+                    }
+                }
             }
             controls["home_primary"]?.text = when {
-                u.blocksChanges -> "Завершить обновление"
-                s.active -> "Посмотреть ход подбора"
+                u.blocksChanges -> "К обновлению"
+                picking -> "Открыть подбор"
                 !app.connected -> "Настроить обход"
                 m.service != "running" -> "Включить обход"
                 else -> "Открыть YouTube"
             }
             (controls["home_primary"] as? PocketButton)?.iconKind = when {
                 u.blocksChanges -> PocketIcon.DOWNLOAD
-                s.active -> PocketIcon.SEARCH
+                picking -> PocketIcon.SEARCH
                 !app.connected -> PocketIcon.SETTINGS
                 m.service != "running" -> PocketIcon.POWER
                 else -> PocketIcon.YOUTUBE
             }
-            visible("home_test", false)
-            visible("home_update", u.pending || r != null && r.versionCode > m.versionCode && app.connected)
+            controls["home_test"]?.text = when {
+                picking -> "Ход подбора"
+                run?.phase == "paused" -> "Продолжить подбор"
+                else -> "Подбор стратегий"
+            }
+            visible("home_update", !u.blocksChanges && r != null && r.versionCode > m.versionCode && app.connected)
         }
         if (page == 5) {
             info?.text = if (awaiting) "Удалось посмотреть видео?" else app.help.title
@@ -650,28 +845,52 @@ class MainActivity : Activity() {
         }
         if (page == 1 || page == 2) {
             val run=vr?.takeIf { app.video.matches(s,m) }
+            val paused = run?.phase == "paused"
+            val videoBusy = app.video.locksControls
+            val showVideo = !s.active && !videoBusy && VideoRank.candidates(s, m).isNotEmpty()
+            visible("video_only", showVideo)
+            visible("cancel", s.active || videoBusy)
+            controls["video_only"]?.text = if (paused) "Продолжить видеотест" else "Только видеотест"
             progressTitle?.text = when {
-                run?.phase=="done" -> run.message
-                run?.phase in setOf("paused","stopped","recover") -> run?.message
-                app.video.locksControls -> "Этап 2 из 2 · Проверка воспроизведения"
-                s.active && s.profile=="youtube" -> "Этап 1 из 2 · " + s.headline()
+                run?.phase == "done" -> if (m.selected == run.winner) "Видеотест завершён  ·  Выбрана ${run.winner}"
+                    else "Видеотест завершён  ·  Лучшая по видео — ${run.winner}"
+                run?.phase in setOf("paused", "stopped", "recover") -> run?.message
+                videoBusy -> "Этап 2 из 2  ·  Проверка видео"
+                s.active && s.profile == "youtube" -> "Этап 1 из 2  ·  " + s.headline()
+                s.id.isEmpty() -> "Выберите режим проверки"
+                s.status == "completed" -> "Результаты сетевой проверки"
                 else -> s.headline()
             }
-            progress?.apply { isIndeterminate = s.status in setOf("starting", "restoring", "cancelling"); max = maxOf(1, s.total); progress = s.completed }
-            progressCount?.text = if (s.id.isEmpty()) "Доступно ${m.strategies.size} стратегий. Проверяется весь каталог модуля."
-                else "Обработано ${s.completed} из ${s.total}  ·  пропущено ${s.results.count { it.status == "SKIP" }}  ·  ${formatTime(s.started)}"
-            if (run!=null && run.queue.isNotEmpty()) progressCount?.text = "Сеть: ${s.completed}/${s.total} · проверено видео: ${run.rows.size}/${run.queue.size} · воспроизвели: ${run.passCount}"
-            subtitle?.text = when {
-                run?.phase=="done" -> "Первой показана стратегия с самым быстрым стартом видео среди проверенных."
-                run!=null && run.phase in setOf("ready","switch","playing") -> if (run.passCount >= VideoRank.MIN_PASSES)
-                    "Рабочих стратегий достаточно. Заканчиваем текущую группу и сравниваем время старта."
-                    else "Для автоматического выбора нужно ${VideoRank.MIN_PASSES} разных стратегий, на которых ролик шёл 20 секунд без остановок."
-                run?.phase=="paused" -> "Для продолжения: «Подбор: YouTube» → «Продолжить видеотест»."
-                !app.connected && s.id.isEmpty() -> "Откройте помощь и подключите модуль."
-                !m.compatible && app.connected -> "Эта версия модуля не поддерживает результаты подбора для приложения."
-                s.id.isEmpty() -> "Названия стратегий сохранены из каталога Pocket. Выберите стратегию или запустите подбор."
-                !s.matches(m) -> "Сохранены прежние результаты (${s.moduleVersion.ifEmpty { "версия не записана" }}). Каталог изменился или не был записан — для актуальной оценки повторите подбор."
-                else -> "Рейтинг сохранён. Баллы относятся к сетевым проверкам; видео проверяется отдельно. OK — выбрать стратегию."
+            progressTitle?.setTextColor(if (run?.phase == "done") mint else ink)
+            progress?.apply {
+                visibility = if (s.active || videoBusy) View.VISIBLE else View.GONE
+                isIndeterminate = s.status in setOf("starting", "restoring", "cancelling") || run?.phase in setOf("commit", "restore")
+                max = if (videoBusy) VideoRank.MIN_PASSES else maxOf(1, s.total)
+                progress = if (videoBusy) run?.passCount ?: 0 else s.completed
+            }
+            progressCount?.text = when {
+                run != null && run.queue.isNotEmpty() ->
+                    "Сеть  ${s.completed}/${s.total}     ·     Проверено видео  ${run.rows.size}     ·     Успешно  ${run.passCount}"
+                s.id.isEmpty() -> if (m.strategies.isEmpty()) "Каталог пока недоступен" else "Стратегий в каталоге  ${m.strategies.size}"
+                else -> "Проверено  ${s.completed}/${s.total}    ·    Пропущено  ${s.results.count { it.status == "SKIP" }}" +
+                    if (s.started > 0) "    ·    ${formatTime(s.started)}" else ""
+            }
+            subtitle?.apply {
+                text = when {
+                    run?.phase == "done" -> if (page == 1) "По скорости запуска видео  ·  Выбрана ${m.selected}" else ""
+                    videoBusy && run != null -> if (run.passCount >= VideoRank.MIN_PASSES)
+                        "Завершаем группу и сравниваем время запуска."
+                        else "Для выбора нужно ещё ${VideoRank.MIN_PASSES - run.passCount} успешных проверок по 20 с."
+                    paused -> "Видеотест можно продолжить по сохранённому рейтингу."
+                    !app.connected && s.id.isEmpty() -> "Откройте раздел «Помощь» для подключения модуля."
+                    !m.compatible && app.connected -> "Для подбора обновите модуль Pocket в настройках."
+                    s.id.isEmpty() -> "YouTube проверит сеть и запуск видео. «Все сервисы» проверит только сеть."
+                    !s.matches(m) -> "Результаты из прежнего каталога. Повторите подбор для актуальной оценки."
+                    run?.phase == "stopped" -> "Результаты сохранены. Выберите стратегию вручную."
+                    s.active -> ""
+                    else -> "По качеству сетевого подключения  ·  OK открывает подробности"
+                }
+                visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
             }
         }
         if (page == 7) {
@@ -714,6 +933,7 @@ class MainActivity : Activity() {
             controls.values.firstOrNull { it.visibility == View.VISIBLE && it.isEnabled }?.requestFocus() ?: navigationButton().requestFocus()
         }
     }
+    private fun seconds(milliseconds: Long) = String.format(Locale.forLanguageTag("ru"), "%.1f с", milliseconds / 1000.0)
     private fun formatTime(seconds: Long): String = if (seconds == 0L) "" else SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
     private data class Row(val name: String, val result: ProbeResult? = null, val video: VideoMark? = null, val badge: String = "")
     private fun updateRows() {
@@ -757,22 +977,55 @@ class MainActivity : Activity() {
         override fun getItemId(position: Int) = identities.getOrPut(rows[position].name) { identities.size.toLong() }
         override fun hasStableIds() = true
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val box = (convertView as? LinearLayout) ?: vertical().apply {
-                setPadding(dp(15), dp(13), dp(15), dp(13)); background = PocketSurface(resources.displayMetrics.density)
-                addView(label("", 17, ink, true))
-                addView(label("", 13, muted).apply { setPadding(0, dp(7), 0, 0) })
-                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                isFocusable = false; minimumHeight = dp(76)
-            }
+            val view = convertView as? ResultCard ?: ResultCard()
             val row = rows[position]
-            val marker = if (row.name == selected) "  ·  ВЫБРАНА" else ""
-            (box.getChildAt(0) as TextView).text = row.name + row.badge + marker
-            (box.getChildAt(1) as TextView).text = row.video?.description()?.plus("  ·  Сеть: ${row.result?.ok}/${row.result?.total}") ?: row.result?.description() ?: when {
-                running && row.name == current -> "Проверяется сейчас…"
-                running -> "Ожидает проверки"
-                else -> "Не проверена в последнем подборе"
+            val active = row.name == selected
+            view.isActivated = active
+            view.rank.text = (position + 1).toString().padStart(2, '0')
+            view.rank.setTextColor(if (active) mint else muted)
+            view.name.text = SpannableStringBuilder(row.name).apply {
+                val start = length
+                append(row.badge)
+                if (active) append("  ·  ВЫБРАНА")
+                if (length > start) {
+                    setSpan(ForegroundColorSpan(if (active) mint else PocketColors.blue), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(RelativeSizeSpan(.78f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
             }
-            return box
+            val result = row.result
+            view.detail.text = when {
+                row.video?.passed == true -> "20 с без остановок    ·    Старт за ${seconds(row.video.startMs)}"
+                row.video != null -> row.video.description()
+                result?.status == "SKIP" -> "Пропущена при проверке"
+                result != null && result.total > 0 -> "HTTP  ${result.httpOk}/${result.httpTotal}    ·    TLS 1.2  ${result.tls12Ok}/${result.tls12Total}    ·    TLS 1.3  ${result.tls13Ok}/${result.tls13Total}"
+                running && row.name == current -> "Проверяем сейчас…"
+                running -> "В очереди на проверку"
+                else -> "Нет результатов проверки"
+            }
+            view.network.text = if (result != null && result.status == "OK" && result.total > 0)
+                "Сеть  ${result.ok}/${result.total}" else ""
+            return view
+        }
+    }
+
+    private inner class ResultCard : LinearLayout(this@MainActivity) {
+        val rank = label("", 14, muted, true)
+        val name = label("", 17, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        val detail = label("", 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val network = label("", 14, ink, true)
+        init {
+            gravity = Gravity.CENTER_VERTICAL
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            isFocusable = false
+            background = PocketSurface(resources.displayMetrics.density)
+            setPadding(dp(15), dp(10), dp(17), dp(10))
+            minimumHeight = dp(63)
+            addView(rank, LayoutParams(dp(37), -2))
+            val description = vertical()
+            description.addView(name)
+            description.addView(detail, LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            addView(description, LayoutParams(0, -2, 1f))
+            addView(network, LayoutParams(-2, -2).apply { marginStart = dp(10) })
         }
     }
     private fun showStrategy(row: Row) {
@@ -792,16 +1045,28 @@ class MainActivity : Activity() {
         }
         dialog.show()
     }
+    private fun startSavedVideo() {
+        app.video.armSaved(app.snapshot, app.module, videoNetwork())
+        requestVideoTick()
+    }
+    private fun confirmVideoOnly() {
+        val resume = app.video.matches(app.snapshot, app.module) && app.video.run?.phase == "paused"
+        AlertDialog.Builder(this)
+            .setTitle(if (resume) "Продолжить видеотест?" else "Проверить видео по сохранённому рейтингу?")
+            .setMessage("Используем результаты последней проверки сети. Оставьте приложение открытым. Для автовыбора нужны ${VideoRank.MIN_PASSES} стратегий с 20 секундами видео без пауз. Во время переключений интернет может прерываться.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton(if (resume) "Продолжить" else "Запустить") { _, _ -> startSavedVideo() }.show()
+    }
     private fun confirmTest(profile: String) {
         val youtube=profile=="youtube"
         val dialog=AlertDialog.Builder(this).setTitle(if(youtube) "Подобрать и включить стратегию YouTube?" else "Проверить все сервисы?")
-            .setMessage(if(youtube) "Сначала проверим адреса YouTube по каталогу (${app.module.strategies.size} стратегий). Это может занять несколько часов; приложение можно закрыть. Затем на открытом экране проверим реальное видео группами по пять. Когда видео пройдёт на ${VideoRank.MIN_PASSES} разных стратегиях, закончим начатую группу и включим стратегию с самым быстрым стартом. Если прошедших меньше, оставим прежнюю настройку. Во время переключений интернет может прерываться."
-                else "Тестер проверит стандартные адреса разных сервисов Pocket. После окончания восстановится прежнее состояние сервиса.")
+            .setMessage(if (youtube) "Проверим адреса YouTube для всего каталога (${app.module.strategies.size} стратегий). Это может занять несколько часов.\n\nЗатем оставьте SV Pocket открытым для видеотеста. Когда ролик пройдёт 20 секунд без пауз на ${VideoRank.MIN_PASSES} стратегиях, завершим группу и включим самую быструю. Если успешных меньше, сохраним прежний выбор.\n\nВо время проверки интернет может прерываться."
+                else "Проверим сеть для стандартных сервисов Pocket. После подбора восстановим прежние настройки. Во время проверки интернет может прерываться.")
             .setNegativeButton("Отмена",null).setPositiveButton("Начать подбор") { _,_-> app.launch(profile) }
         if(youtube && VideoRank.candidates(app.snapshot,app.module).isNotEmpty()) {
             val resume=app.video.matches(app.snapshot,app.module) && app.video.run?.phase=="paused"
             dialog.setNeutralButton(if(resume) "Продолжить видеотест" else "Только видеотест") { _,_->
-                app.video.armSaved(app.snapshot,app.module,videoNetwork()); requestVideoTick()
+                startSavedVideo()
             }
         }
         dialog.show()
@@ -859,7 +1124,6 @@ class MainActivity : Activity() {
         else try { if (feedback) app.videoOpened(); startActivity(intent) } catch (e: Exception) { Toast.makeText(this, e.message, Toast.LENGTH_LONG).show() }
     }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && nav.contains(currentFocus)) { focusContent(); return true }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && !nav.contains(currentFocus)) {
             focusNavigation(); return true
         }

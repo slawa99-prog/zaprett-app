@@ -603,10 +603,18 @@ video_transition() {
     case "$action" in try|commit|restore-on|restore-off) ;; *) fail 'Неизвестная операция видеотеста.' ;; esac
     require_module; acquire; idle_required
     case "$(version_code "$MOD")" in 71|72|73|74) ;; *) field VIDEO changed; return ;; esac
-    if [ -z "$session" ] || [ "$(value "$SESSION/id")" != "$session" ] ||
-       [ "$(value "$SESSION/state")" != completed ] || [ "$(value "$SESSION/profile")" != youtube ] ||
-       [ "$(value "$SESSION/catalog-id")" != "$fingerprint" ] || [ "$(catalog_id)" != "$fingerprint" ]; then
+    # Manual video-only requests bind to the observed live id (possibly
+    # empty). A concurrent network run or module update invalidates them.
+    if [ "$(value "$SESSION/id")" != "$session" ] || [ -z "$fingerprint" ] ||
+       [ "$(catalog_id)" != "$fingerprint" ]; then
         field VIDEO changed; return
+    fi
+    if [ "$6" != direct ]; then
+        if [ -z "$session" ] || [ "$(value "$SESSION/state")" != completed ] ||
+           [ "$(value "$SESSION/profile")" != youtube ] ||
+           [ "$(value "$SESSION/catalog-id")" != "$fingerprint" ]; then
+            field VIDEO changed; return
+        fi
     fi
     names=$(catalog)
     for n in "$original" "$wanted"; do
@@ -656,7 +664,7 @@ case "${1:-}" in
         active && fail 'Сначала завершите подбор стратегий.'
         [ -f "$STAGING/module.prop" ] || fail 'Нет обновления, ожидающего перезагрузки.'
         reboot ;;
-    video-transition) video_transition "$2" "$3" "$4" "$5" "$6" ;;
+    video-transition) video_transition "$2" "$3" "$4" "$5" "$6" "${7:-ranked}" ;;
     inspect) inspect ;;
     auto-fast-start) auto_fast_start ;;
     fast-start) require_module; acquire; idle_required; set_fast_start "$2" ;;

@@ -9,7 +9,9 @@ import org.json.JSONObject
 
 internal data class VideoRun(val id: String, val catalog: String, val original: String, val wasOn: Boolean,
     val queue: List<String>, val network: Long, val rows: List<VideoMark> = emptyList(), val phase: String = "ready",
-    val owned: String = "", val token: String = "", val message: String = "", val winner: String = "", val clip: Int = 0, val firstClipError: String = "") {
+    val owned: String = "", val token: String = "", val message: String = "", val winner: String = "", val clip: Int = 0, val firstClipError: String = "",
+    // null = automatic (requires a completed network session), "" = no live session
+    val directSession: String? = null, val catalogOnly: Boolean = false) {
     val passCount by lazy { rows.count { it.passed } }
 
     fun diagnosticText() = buildString {
@@ -29,6 +31,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     }
 
     fun encode() = JSONObject().put("id", id).put("cat", catalog).put("orig", original).put("on", wasOn)
+        .put("direct", directSession).put("catalogOnly", catalogOnly)
         .put("q", JSONArray(queue)).put("net", network).put("p", phase).put("o", owned).put("t", token)
         .put("clip", clip).put("firstClipError", firstClipError).put("msg", message).put("win", winner).put("rows", JSONArray().also { arr -> rows.forEach {
             arr.put(JSONArray().put(it.name).put(it.status).put(it.startMs).put(it.detail)) } }).toString()
@@ -42,9 +45,12 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
             val decoded = VideoRun(o.getString("id"), o.getString("cat"), o.getString("orig"), o.getBoolean("on"),
                 (0 until q.length()).map(q::getString), o.getLong("net"), (0 until a.length()).map { i ->
                     val row = a.getJSONArray(i); VideoMark(row.getString(0),row.getString(1),row.getLong(2),row.optString(3))
-                }, o.getString("p"), o.optString("o"), o.optString("t"), o.optString("msg"), o.optString("win"),o.optInt("clip",0),o.optString("firstClipError"))
+                }, o.getString("p"), o.optString("o"), o.optString("t"), o.optString("msg"), o.optString("win"),o.optInt("clip",0),o.optString("firstClipError"),
+                if (o.has("direct")) o.getString("direct") else null, o.optBoolean("catalogOnly"))
             // A torn checkpoint must never select a strategy or crash startup.
-            if (decoded.id.isBlank() || decoded.catalog.isBlank() || decoded.clip !in 0..1 ||
+            if (decoded.id.isBlank() || decoded.queue.isEmpty() ||
+                decoded.directSession?.let { it.isNotEmpty() && it != decoded.id } == true ||
+                (decoded.catalogOnly && decoded.directSession == null) || decoded.catalog.isBlank() || decoded.clip !in 0..1 ||
                 decoded.phase !in setOf("ready","switch","playing","restore","commit","recover","done","paused","stopped") ||
                 decoded.rows.size > decoded.queue.size || decoded.queue.any { !PocketProtocol.safeName(it) } ||
                 decoded.queue.distinct().size != decoded.queue.size ||
@@ -90,19 +96,48 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         host = null
         if (locksControls && run?.phase in setOf("ready","switch")) stop("Проверка видео приостановлена: экран закрыт.", true)
     }
-    fun matches(s: TestSnapshot, m: ModuleInfo) = s.completeForVideo && s.matches(m) &&
-        run?.let { it.id == s.id && it.catalog == m.catalogId } == true
+    private fun receipt(s: TestSnapshot) = s.id.ifEmpty { "video-only" }
+
+    fun matches(s: TestSnapshot, m: ModuleInfo) = run?.let { v ->
+        !s.active && v.id == receipt(s) && v.catalog == m.catalogId &&
+            (v.catalogOnly || s.completeForVideo && s.matches(m) ||
+                s.status == "interrupted" && VideoRank.reusable(s, m))
+    } == true
     fun canResume(s: TestSnapshot, m: ModuleInfo, network: Long): Boolean {
         val v = run ?: return false
         return v.phase == "paused" && matches(s,m) && network != 0L && v.network == network &&
-            m.selected == v.original && m.service in setOf("running","stopped") && v.queue == VideoRank.candidates(s,m)
+            m.selected == v.original && m.service in setOf("running","stopped") &&
+            v.catalogOnly == !VideoRank.reusable(s,m) && v.queue == VideoRank.manualCandidates(s,m)
+    }
+    private fun unavailable(m: ModuleInfo, candidates: List<String>, network: Long) = when {
+        m.versionCode !in 71..74 -> "Для видеотеста нужен проверенный Pocket 71–74."
+        !PocketProtocol.safeName(m.selected) || m.selected !in m.strategyNames || m.service !in setOf("running","stopped") ->
+            "Сначала выберите исходную стратегию и проверьте состояние обхода."
+        candidates.isEmpty() -> "Нет доступных стратегий для видеотеста."
+        network == 0L -> "Нет активной сети для проверки видео."
+        else -> ""
+    }
+    private fun begin(v: VideoRun) {
+        // A crash between separate "run" and "armed" writes must not restart a paused test.
+        check(pref.edit().putString("run", v.encode()).remove("armed").commit()) {
+            "Не удалось сохранить начало видеотеста"
+        }
+        run = v
+        changed(false)
     }
     fun armSaved(s: TestSnapshot, m: ModuleInfo, network: Long) {
-        if (locksControls || !VideoRank.hasCandidates(s,m)) return
+        if (locksControls || s.active) return
+        val candidates = VideoRank.manualCandidates(s,m)
+        val why = unavailable(m,candidates,network)
+        if (why.isNotEmpty()) { rejected(why); return }
         val v = run
         if (v != null && canResume(s,m,network)) {
-            store(v.copy(phase="ready", owned="", message="", token="", wasOn=m.service=="running")); changed(false)
-        } else { armed = s.id; changed(false) }
+            begin(v.copy(phase="ready", owned="", message="", token="", wasOn=m.service=="running",
+                directSession=s.liveSession))
+        } else {
+            begin(VideoRun(receipt(s),m.catalogId,m.selected,m.service=="running",candidates,network,
+                directSession=s.liveSession, catalogOnly=!VideoRank.reusable(s,m)))
+        }
     }
     fun cancelPending(session: String): Boolean {
         if (session.isEmpty() || session != armed) return false
@@ -123,12 +158,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
             val why = when {
                 !s.completeForVideo -> { armed = ""; return }
                 !s.matches(m) -> "Каталог изменился. Нужен новый подбор."
-                m.versionCode !in 71..74 -> "Для видеотеста нужен проверенный Pocket 71–74."
-                candidates.isEmpty() -> "Нет проверенных кандидатов для видеотеста."
-                !PocketProtocol.safeName(m.selected) || m.selected !in m.strategies || m.service !in setOf("running","stopped") ->
-                    "Сначала выберите исходную стратегию и проверьте состояние обхода."
-                network == 0L -> "Нет активной сети для проверки видео."
-                else -> ""
+                else -> unavailable(m,candidates,network)
             }
             if (why.isNotEmpty()) {
                 // Starting a retest without connectivity must not erase the last valid ranking.
@@ -136,17 +166,12 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 rejected(why)
                 return
             }
-            v = VideoRun(s.id,m.catalogId,m.selected,m.service=="running",candidates,network)
-            // A crash between separate "run" and "armed" writes used to restart a paused test.
-            check(pref.edit().putString("run", v.encode()).remove("armed").commit()) {
-                "Не удалось сохранить начало видеотеста"
-            }
-            run = v
-            changed(false)
+            begin(VideoRun(s.id,m.catalogId,m.selected,m.service=="running",candidates,network))
         }
         v = run ?: return
         if (v.phase != "ready") return
-        if (!matches(s,m) || s.active || network == 0L || network != v.network) {
+        if (!matches(s,m) || (v.directSession == null && !s.completeForVideo) ||
+            (v.directSession != null && v.directSession != s.liveSession) || network == 0L || network != v.network) {
             stop("Сеть или каталог изменились. Запустите подбор для этого подключения.", false); return
         }
         when (val decision = VideoRank.decide(v.rows, v.queue.size)) {

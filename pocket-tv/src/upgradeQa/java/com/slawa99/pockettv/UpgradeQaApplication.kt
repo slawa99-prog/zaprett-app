@@ -31,21 +31,33 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     private val live=File(dir,"qa-live")
     private val sid=File(dir,"qa-session")
     private fun trace(s:String){File(dir,"qa-events").appendText(s+"\n")}
-    override fun inspect()=ModuleInfo("v74-sv1",if(live.exists() && live.readText()=="off") "stopped" else "running",
+    private val photo get() = File(dir, "qa-interrupted").exists()
+    private val photoNames = listOf("2025_01_06", "2alt2", "2alt3", "2alt4", "2alt5") + (6..300).map { "ALT$it" }
+    override fun inspect()= if (photo) ModuleInfo("v74-sv1","running","2alt4",photoNames,true,
+        bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on") else ModuleInfo("v74-sv1",if(live.exists() && live.readText()=="off") "stopped" else "running",
         if(selected.exists()) selected.readText() else "BASE",names+"BASE",true,bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on")
-    override fun poll()=if(!sid.exists()) TestSnapshot() else TestSnapshot(sid.readText(),"completed",names.size,profile="youtube",
+    override fun poll()=if(photo) TestSnapshot("interrupted-300","interrupted",300,profile="youtube",
+        results=photoNames.map { ProbeResult(it,"OK",4,4,4,4,4,4) },catalogId="qa-video")
+        else if(!sid.exists()) TestSnapshot() else TestSnapshot(sid.readText(),"completed",names.size,profile="youtube",
         results=names.mapIndexed { i,n -> ProbeResult(n,"OK",10-i,10,0,0,0,0) },restore="ok",catalogId="qa-video")
     override fun launchWithId(profile:String,id:String):String {sid.writeText(id);trace("network");return "@@ID $id"}
     override fun launch(profile:String)=error("use explicit session")
     override fun ensureAutomaticFastStart()=FastStartResult.ALREADY_ON
     override fun command(command:String,argument:String)=""
     override fun log()=""
-    override fun videoTransition(action:String,session:String,catalog:String,original:String,target:String):String {
-        check(session==sid.readText() && catalog=="qa-video")
+    override fun videoTransition(action:String,session:String,catalog:String,original:String,target:String,direct:Boolean):String {
+        check(catalog=="qa-video")
+        when {
+            photo -> check(direct && session=="interrupted-300")
+            !sid.exists() -> check(direct && session=="")
+            else -> check(session==sid.readText())
+        }
         trace("$action $target")
         return when(action){
             "try" -> {
                 val available = when {
+                    photo -> listOf(photoNames.first())
+                    !sid.exists() -> listOf("BASE")
                     File(dir,"qa-real-player").exists() -> listOf("B-slow")
                     File(dir,"qa-second-group").exists() -> listOf("G-reserve")
                     else -> listOf("B-slow","C-mid","D","E","F-late","G-reserve")

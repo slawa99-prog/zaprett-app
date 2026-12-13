@@ -52,6 +52,30 @@ class VideoScoreTest {
         for(bad in listOf(s.copy(profile="all"),s.copy(status="cancelled"),s.copy(catalogId="old"),s.copy(restore="failed")))
             assertTrue(VideoRank.candidates(bad,m).isEmpty())
     }
+    @Test fun interruptedRatingIsAvailableOnlyForManualLaunchAndSurvivesSessionRemoval() {
+        val names = (1..300).map { "strategy-$it" }
+        val m = ModuleInfo(strategies=names, selected=names[3], catalogId="v74")
+        val s = TestSnapshot("prior","interrupted",300,catalogId="v74",
+            results=names.mapIndexed { i,name -> ProbeResult(name,"OK",i,300,0,0,0,0) })
+        assertTrue(VideoRank.candidates(s,m).isEmpty())
+        assertEquals(names.reversed(),VideoRank.manualCandidates(s,m))
+        val archived = s.reconcile(TestSnapshot())
+        assertEquals("",archived.liveSession)
+        assertSame(archived,archived.reconcile(TestSnapshot()))
+        assertEquals(names.reversed(),VideoRank.manualCandidates(archived,m))
+        assertEquals("prior",archived.reconcile(s).liveSession)
+        assertTrue(VideoRank.manualCandidates(s.copy(status="running"),m).isEmpty())
+        for (invalid in listOf(TestSnapshot(),s.copy(catalogId="old"),s.copy(profile="all"),
+            s.copy(restore="failed"),s.copy(cancelRequested=true),s.copy(total=301),
+            s.copy(results=s.results.dropLast(1)+s.results.first()))) {
+            assertFalse(VideoRank.reusable(invalid,m))
+            val queue = VideoRank.manualCandidates(invalid,m)
+            assertEquals(names[3],queue.first())
+            assertEquals(names.toSet(),queue.toSet())
+            assertEquals(300,queue.size)
+        }
+    }
+
     @Test fun lateProgressCannotEraseAFreezeOrAnInterruption() {
         val frozen = VideoMeter(0)
         frozen.sample(0,1,0.0)

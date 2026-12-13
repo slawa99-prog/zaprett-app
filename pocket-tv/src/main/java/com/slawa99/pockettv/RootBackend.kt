@@ -11,7 +11,7 @@ interface PocketBackend {
     fun command(command: String, argument: String = ""): String
     fun launch(profile: String): String
     fun launchWithId(profile: String, id: String): String = launch(profile)
-    fun videoTransition(action: String, session: String, catalog: String, original: String, target: String): String =
+    fun videoTransition(action: String, session: String, catalog: String, original: String, target: String, direct: Boolean = false): String =
         error("Видеотест недоступен")
     fun log(): String
     fun updateStatus(): ModuleUpdateState = ModuleUpdateState()
@@ -55,10 +55,11 @@ class RootBackend(private val context: Context) : PocketBackend {
         }
         return run(command, *if (argument.isEmpty()) emptyArray() else arrayOf(argument), timeout = 300)
     }
-    override fun videoTransition(action: String, session: String, catalog: String, original: String, target: String): String {
-        require(action in setOf("try", "commit", "restore-on", "restore-off") && session.matches(Regex("[A-Za-z0-9-]{1,100}")))
+    override fun videoTransition(action: String, session: String, catalog: String, original: String, target: String, direct: Boolean): String {
+        require(action in setOf("try", "commit", "restore-on", "restore-off") &&
+            (session.matches(Regex("[A-Za-z0-9-]{1,100}")) || direct && session.isEmpty()))
         require(catalog.matches(Regex("[0-9a-f]{64}")) && PocketProtocol.safeName(original) && PocketProtocol.safeName(target))
-        val out = run("video-transition", action, session, catalog, original, target, timeout = 240)
+        val out = run("video-transition", action, session, catalog, original, target, if (direct) "direct" else "ranked", timeout = 240)
         return videoReply(action, target, out)
     }
     override fun launch(profile: String) = launchWithId(profile, UUID.randomUUID().toString())

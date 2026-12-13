@@ -27,6 +27,23 @@ internal object VideoRank {
     fun candidates(s: TestSnapshot, m: ModuleInfo): List<String> =
         if (!s.completeForVideo || !s.matches(m)) emptyList()
         else s.ranked.asSequence().filter { eligible(it, m) }.map { it.name }.distinct().toList()
+    // Reuse a complete YouTube rating after an interruption only on an
+    // explicit request. This never satisfies the automatic launch condition.
+    fun reusable(s: TestSnapshot, m: ModuleInfo): Boolean =
+        s.id.isNotBlank() && s.status in setOf("completed", "interrupted") &&
+            s.profile == "youtube" && !s.cancelRequested && s.restore != "failed" &&
+            s.total > 0 && s.completed == s.total && s.matches(m) &&
+            s.results.all { it.name in m.strategyNames && PocketProtocol.safeName(it.name) &&
+                it.status in setOf("OK", "SKIP") && it.httpOk in 0..it.httpTotal &&
+                it.tls12Ok in 0..it.tls12Total && it.tls13Ok in 0..it.tls13Total } &&
+            s.results.distinctBy { it.name }.size == s.total && s.results.any { eligible(it, m) }
+
+    fun manualCandidates(s: TestSnapshot, m: ModuleInfo): List<String> {
+        if (s.active || m.catalogId.isBlank() || m.selected !in m.strategyNames) return emptyList()
+        if (reusable(s, m)) return s.ranked.filter { eligible(it, m) }.map { it.name }
+        // No trusted ranking. Test the selected strategy first, then the live catalog.
+        return (listOf(m.selected) + m.strategies).filter { PocketProtocol.safeName(it) }.distinct()
+    }
     // Rows follow the saved network ranking. Stable sorting retains that order on a tie.
     fun winners(rows: List<VideoMark>) = rows.filter { it.passed }.distinctBy { it.name }.sortedBy { it.startMs }
 

@@ -561,13 +561,17 @@ class MainActivity : Activity() {
             body.addView(progress, LinearLayout.LayoutParams(-1, dp(7)).apply { bottomMargin = dp(8) })
             progressCount = label("", 14, muted).apply { maxLines = 2 }
             body.addView(progressCount, rowParams().apply { bottomMargin = dp(12) })
+        }
+        run {
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val actionsByKey = listOf("test_youtube" to "Подбор: YouTube", "test_all" to "Все сервисы",
+            val actionsByKey = if (testPage) listOf("test_youtube" to "Подбор: YouTube", "test_all" to "Все сервисы",
                 "video_only" to "Только видеотест", "cancel" to "Остановить")
+            else listOf("open_tests" to "Подбор стратегий", "video_only" to "Только видеотест", "cancel" to "Остановить")
             actionsByKey.forEach { (key, caption) ->
                 val b = button(caption) {
                     when (key) {
                         "cancel" -> confirmStop()
+                        "open_tests" -> { showPage(2); controls["test_youtube"]?.requestFocus() }
                         "video_only" -> confirmVideoOnly()
                         "test_all" -> confirmTest("all")
                         else -> confirmTest("youtube")
@@ -585,9 +589,6 @@ class MainActivity : Activity() {
                 })
             }
             body.addView(actions, rowParams())
-        } else {
-            val b = addControl(body, "open_tests", "Подбор по всему каталогу Pocket") { showPage(2); controls["test_youtube"]?.requestFocus() }
-            actionButtons.add(b)
         }
         subtitle = label("", 13, muted).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
         body.addView(subtitle, rowParams())
@@ -854,15 +855,17 @@ class MainActivity : Activity() {
             val run=vr?.takeIf { app.video.matches(s,m) }
             val paused = run?.phase == "paused" && app.video.canResume(s, m, videoNetwork())
             val videoBusy = app.video.locksControls
-            val showVideo = !s.active && !videoBusy && VideoRank.hasCandidates(s, m)
-            visible("video_only", showVideo)
+            // Keep the entry visible even with no previous test or a vanished session.
+            // While testing, replace the start button with Stop to keep the TV row readable.
+            visible("video_only", !s.active && !videoBusy)
             visible("cancel", s.active || videoBusy)
             controls["video_only"]?.text = if (paused) "Продолжить видеотест" else "Только видеотест"
             progressTitle?.text = when {
                 run?.phase == "done" -> if (m.selected == run.winner) "Видеотест завершён  ·  Выбрана ${run.winner}"
                     else "Видеотест завершён  ·  Лучшая по видео — ${run.winner}"
                 run?.phase in setOf("paused", "stopped", "recover") -> run?.message
-                videoBusy -> "Этап 2 из 2  ·  Проверка видео"
+                videoBusy -> if (run?.directSession != null) "Видеотест" else "Этап 2 из 2  ·  Проверка видео"
+                s.status == "interrupted" && VideoRank.reusable(s,m) -> "Подбор прерван  ·  Сетевой рейтинг сохранён"
                 s.active && s.profile == "youtube" -> "Этап 1 из 2  ·  " + s.headline()
                 s.id.isEmpty() -> "Выберите режим проверки"
                 s.status == "completed" && s.completed == s.total && !s.cancelRequested && s.restore != "failed" -> "Результаты сетевой проверки"
@@ -877,7 +880,8 @@ class MainActivity : Activity() {
             }
             progressCount?.text = when {
                 run != null && run.queue.isNotEmpty() ->
-                    "Сеть  ${s.completed}/${s.total}     ·     Проверено видео  ${run.rows.size}     ·     Успешно  ${run.passCount}"
+                    (if (run.catalogOnly) "" else "Сеть  ${s.completed}/${s.total}     ·     ") +
+                        "Проверено видео  ${run.rows.size}/${run.queue.size}     ·     Успешно  ${run.passCount}"
                 s.id.isEmpty() -> if (m.strategies.isEmpty()) "Каталог пока недоступен" else "Стратегий в каталоге  ${m.strategies.size}"
                 else -> "Проверено  ${s.completed}/${s.total}    ·    Пропущено  ${s.results.count { it.status == "SKIP" }}" +
                     if (s.started > 0) "    ·    ${formatTime(s.started)}" else ""
@@ -888,11 +892,14 @@ class MainActivity : Activity() {
                     videoBusy && run != null -> if (run.passCount >= VideoRank.MIN_PASSES)
                         "Завершаем группу и сравниваем время запуска."
                         else "Для автовыбора нужны ${VideoRank.MIN_PASSES} стратегий с 20 секундами видео без пауз."
-                    paused -> "Видеотест можно продолжить по сохранённому рейтингу."
+                    paused -> "Продолжите видеотест с последней непроверенной стратегии."
+                    run?.catalogOnly == true && run.phase == "stopped" -> "Видеотест остановлен. Сетевая проверка не проводилась."
+                    s.status == "interrupted" && run == null && VideoRank.reusable(s,m) ->
+                        "Выберите «Только видеотест», чтобы продолжить без повторной проверки сети."
                     run?.phase == "paused" -> "Условия изменились. При новом запуске ролики проверим с начала."
                     !app.connected && s.id.isEmpty() -> "Откройте раздел «Помощь» для подключения модуля."
                     !m.compatible && app.connected -> "Для подбора обновите модуль Pocket в настройках."
-                    s.id.isEmpty() -> "YouTube проверит сеть и запуск видео. «Все сервисы» проверит только сеть."
+                    s.id.isEmpty() -> "«Только видеотест» начнёт с текущей стратегии без проверки сети по всему каталогу."
                     !s.matches(m) -> "Результаты из прежнего каталога. Повторите подбор для актуальной оценки."
                     run?.phase == "stopped" -> "Результаты сохранены. Выберите стратегию вручную."
                     s.active -> ""
@@ -961,16 +968,20 @@ class MainActivity : Activity() {
         adapter.lastModule = m
         adapter.lastMarks = run?.rows
         adapter.lastCompleted = completed
-        val ranked = s.ranked
+        val ranked = if (run?.catalogOnly == true) emptyList() else s.ranked
         val checked = ranked.mapTo(hashSetOf()) { it.name }
         val marks=run?.rows?.associateBy{it.name}.orEmpty()
-        val rows=(ranked.map {
-            val mark=marks[it.name];val badge=when {
-                run?.winner==it.name -> " · ЛУЧШАЯ ПО ВИДЕО"
-                mark?.passed==true -> if(run?.phase=="done") " · ЗАПАСНАЯ" else " · ВИДЕО ПРОШЛО"
-                else -> ""
-            };Row(it.name,it,mark,badge)
-        } + app.module.strategies.filter { it !in checked }.map { Row(it) })
+        val catalog = if (run?.catalogOnly == true) run.queue else m.strategies
+        val rows = (ranked.map { Row(it.name, it) } + catalog.filter { it !in checked }.map { Row(it) })
+            .map { row ->
+                val mark = marks[row.name]
+                val badge = when {
+                    run?.winner == row.name -> " · ЛУЧШАЯ ПО ВИДЕО"
+                    mark?.passed == true -> if (run?.phase == "done") " · ЗАПАСНАЯ" else " · ВИДЕО ПРОШЛО"
+                    else -> ""
+                }
+                row.copy(video = mark, badge = badge)
+            }
             .sortedWith(compareBy<Row> { it.name != completed?.winner }
                 .thenBy { if (it.video?.passed == true) it.video.startMs else Long.MAX_VALUE })
         val reveal = completed?.takeIf { shownVideoResultByPage[page] !== it && rows.firstOrNull()?.name == it.winner }
@@ -1073,24 +1084,36 @@ class MainActivity : Activity() {
         }
         dialog.show()
     }
-    private fun startSavedVideo(resume: Boolean) {
+    private fun startSavedVideo(resume: Boolean, snapshot: TestSnapshot, module: ModuleInfo) {
         val network = videoNetwork()
-        if (!app.changesAllowed || !VideoRank.hasCandidates(app.snapshot, app.module) ||
-            resume != app.video.canResume(app.snapshot, app.module, network)) {
+        if (!app.changesAllowed || snapshot != app.snapshot || module != app.module ||
+            resume != app.video.canResume(snapshot, module, network)) {
             Toast.makeText(this, "Состояние изменилось. Повторите выбор видеотеста.", Toast.LENGTH_LONG).show()
             render()
             return
         }
-        app.video.armSaved(app.snapshot, app.module, network)
+        app.video.armSaved(snapshot, module, network)
         requestVideoTick()
     }
     private fun confirmVideoOnly() {
-        val resume = app.video.canResume(app.snapshot, app.module, videoNetwork())
-        AlertDialog.Builder(this)
-            .setTitle(if (resume) "Продолжить видеотест?" else "Проверить видео по сохранённому рейтингу?")
-            .setMessage("Используем результаты последней проверки сети. Оставьте приложение открытым. Для автовыбора нужны ${VideoRank.MIN_PASSES} стратегий с 20 секундами видео без пауз. Во время переключений интернет может прерываться.")
+        val s = app.snapshot
+        val m = app.module
+        val resume = app.video.canResume(s, m, videoNetwork())
+        val rated = VideoRank.reusable(s, m)
+        val title = when {
+            resume -> "Продолжить видеотест?"
+            rated -> "Проверить видео по сохранённому рейтингу?"
+            else -> "Запустить только видеотест?"
+        }
+        val mode = when {
+            resume -> "Готовые результаты видео сохранятся."
+            rated -> "Используем сетевой рейтинг (${s.completed}/${s.total}). Повторная проверка сети не нужна."
+            else -> "Начнём с ${m.selected}, затем пройдём по каталогу без предварительной проверки сети."
+        }
+        AlertDialog.Builder(this).setTitle(title)
+            .setMessage("$mode\n\nОставьте SV Pocket открытым. Когда ${VideoRank.MIN_PASSES} стратегий воспроизведут видео по 20 секунд без пауз, завершим группу и включим самую быструю. Если успешных меньше, сохраним прежний выбор.\n\nИнтернет может прерываться.")
             .setNegativeButton("Отмена", null)
-            .setPositiveButton(if (resume) "Продолжить" else "Запустить") { _, _ -> startSavedVideo(resume) }.show()
+            .setPositiveButton(if (resume) "Продолжить" else "Запустить") { _, _ -> startSavedVideo(resume, s, m) }.show()
     }
     private fun confirmTest(profile: String) {
         val youtube=profile=="youtube"
@@ -1098,10 +1121,12 @@ class MainActivity : Activity() {
             .setMessage(if (youtube) "Проверим адреса YouTube для всего каталога (${app.module.strategies.size} стратегий). Это может занять несколько часов.\n\nЗатем оставьте SV Pocket открытым для видеотеста. Когда ролик пройдёт 20 секунд без пауз на ${VideoRank.MIN_PASSES} стратегиях, завершим группу и включим самую быструю. Если успешных меньше, сохраним прежний выбор.\n\nВо время проверки интернет может прерываться."
                 else "Проверим сеть для стандартных сервисов Pocket. После подбора восстановим прежние настройки. Во время проверки интернет может прерываться.")
             .setNegativeButton("Отмена",null).setPositiveButton("Начать подбор") { _,_-> app.launch(profile) }
-        if(youtube && VideoRank.hasCandidates(app.snapshot,app.module)) {
-            val resume=app.video.canResume(app.snapshot,app.module,videoNetwork())
-            dialog.setNeutralButton(if(resume) "Продолжить видеотест" else "Только видеотест") { _,_->
-                startSavedVideo(resume)
+        if (youtube) {
+            val s = app.snapshot
+            val m = app.module
+            val resume = app.video.canResume(s,m,videoNetwork())
+            dialog.setNeutralButton(if (resume) "Продолжить видеотест" else "Только видеотест") { _, _ ->
+                if (resume) startSavedVideo(true, s, m) else confirmVideoOnly()
             }
         }
         dialog.show()
@@ -1153,11 +1178,64 @@ class MainActivity : Activity() {
         }, "pocket-log-export").start()
     }
     private fun openVideo(smart: Boolean, feedback: Boolean = false) {
-        val names = if (smart) listOf("com.teamsmart.videomanager.tv", "com.teamsmart.videomanager.tv.beta")
-            else listOf("com.google.android.youtube.tv", "com.google.android.youtube")
-        val intent = names.firstNotNullOfOrNull { packageManager.getLeanbackLaunchIntentForPackage(it) ?: packageManager.getLaunchIntentForPackage(it) }
-        if (intent == null) Toast.makeText(this, "${if (smart) "SmartTube" else "YouTube"} не найден. Откройте его из меню приставки.", Toast.LENGTH_LONG).show()
-        else try { if (feedback) app.videoOpened(); startActivity(intent) } catch (e: Exception) { Toast.makeText(this, e.message, Toast.LENGTH_LONG).show() }
+        val names = if (smart) listOf(
+            "org.smarttube.stable",
+            "org.smarttube.beta",
+            "app.smarttube.fdroid",
+            "app.smarttube",
+            "com.teamsmart.videomanager.tv",
+            "com.teamsmart.videomanager.tv.beta",
+            "com.teamsmart.videomanager.tv.stable",
+            "com.liskovsoft.smarttubetv"
+        ) else listOf("com.google.android.youtube.tv", "com.google.android.youtube")
+        val pm = packageManager
+        var blocked = false
+        fun open(pkg: String): Boolean {
+            for (tv in listOf(true, false)) {
+                try {
+                    val intent = (if (tv) pm.getLeanbackLaunchIntentForPackage(pkg)
+                        else pm.getLaunchIntentForPackage(pkg)) ?: continue
+                    startActivity(intent)
+                } catch (_: RuntimeException) {
+                    // A missing/disabled TV activity must not suppress the normal launcher or beta.
+                    blocked = true
+                    continue
+                }
+                if (feedback) app.videoOpened()
+                return true
+            }
+            return false
+        }
+        if (names.any(::open)) return
+        fun failed() {
+            val label = if (smart) "SmartTube" else "YouTube"
+            Toast.makeText(this, if (blocked) "Приставка не разрешила открыть $label. Проверьте настройки приложения."
+                else "Нет доступного ярлыка $label. Проверьте приложение в текущем профиле приставки.", Toast.LENGTH_LONG).show()
+        }
+        if (!smart) return failed()
+        // Alternate builds may keep the title but change the package name. Never
+        // open a title match without showing the actual package to the user.
+        val variants = linkedMapOf<String, String>()
+        for (category in listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER)) {
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(category)
+            val entries = try { pm.queryIntentActivities(launcher, 0) } catch (_: RuntimeException) { emptyList() }
+            for (entry in entries) {
+                val ai = entry.activityInfo ?: continue
+                val pkg = ai.packageName
+                if (!ai.exported || pkg == packageName || pkg in names || pkg in variants) continue
+                try {
+                    val label = listOf(entry.loadLabel(pm), ai.applicationInfo.loadLabel(pm))
+                        .map { it.toString().trim() }.firstOrNull {
+                            it.filter(Char::isLetterOrDigit).startsWith("smarttube", ignoreCase = true)
+                        } ?: continue
+                    variants[pkg] = label.take(60).replace('\n', ' ') + "\n" + pkg
+                } catch (_: RuntimeException) { continue }
+            }
+        }
+        if (variants.isEmpty()) return failed()
+        AlertDialog.Builder(this).setTitle("Открыть SmartTube")
+            .setItems(variants.values.toTypedArray()) { _, index -> if (!open(variants.keys.elementAt(index))) failed() }
+            .setNegativeButton("Отмена", null).show()
     }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && !nav.contains(currentFocus)) {

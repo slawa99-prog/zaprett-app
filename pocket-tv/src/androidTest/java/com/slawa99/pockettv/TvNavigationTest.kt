@@ -46,7 +46,7 @@ class TvNavigationTest {
             assertEquals(success,t.run)
             assertTrue(errors.single().contains("сети"))
             assertTrue(t.armed.isEmpty())
-            t.armSaved(s,m,123L)
+            t.armed = s.id // simulate a pending automatic start after network completion
             assertFalse(t.cancelPending("stale"))
             assertTrue(t.cancelPending("r"))
             t.tick(s,m,true,true,123L)
@@ -65,6 +65,10 @@ class TvNavigationTest {
         val run = VideoRun("session","catalog","A",true,listOf("A","B"),123L,
             rows=listOf(VideoMark("A","pass",2300)),phase="paused")
         assertEquals(run,VideoRun.decode(run.encode()))
+        for (id in listOf("",run.id)) {
+            val manual = run.copy(directSession=id, catalogOnly=id.isEmpty())
+            assertEquals(manual,VideoRun.decode(manual.encode()))
+        }
         assertNull(VideoRun.decode("{"))
         assertNull(VideoRun.decode("{}"))
         assertNull(VideoRun.decode(run.copy(queue=listOf("B","A")).encode()))
@@ -306,6 +310,9 @@ class TvNavigationTest {
         assertTrue("The dialog must deliver its posted Copy callback", copied.await(4, TimeUnit.SECONDS))
         waitForWindow(activity)
         key(KeyEvent.KEYCODE_BACK); click("open_strategies")
+        click("video_only")
+        assertTrue(instrument.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("сохранённому рейтингу").isNotEmpty())
+        key(KeyEvent.KEYCODE_BACK); waitForWindow(activity)
         val list = tagged(activity, "strategy_list") as ListView
         instrument.runOnMainSync { list.requestFocus(); list.setSelection(0) }
         waitForList(list)

@@ -10,8 +10,22 @@
     <queries>
         <package android:name="com.google.android.youtube.tv" />
         <package android:name="com.google.android.youtube" />
+        <package android:name="org.smarttube.stable" />
+        <package android:name="org.smarttube.beta" />
+        <package android:name="app.smarttube.fdroid" />
+        <package android:name="app.smarttube" />
         <package android:name="com.teamsmart.videomanager.tv" />
         <package android:name="com.teamsmart.videomanager.tv.beta" />
+        <package android:name="com.teamsmart.videomanager.tv.stable" />
+        <package android:name="com.liskovsoft.smarttubetv" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
         <intent><action android:name="android.intent.action.SEND" /><data android:mimeType="text/plain" /></intent>
     </queries>

@@ -35,7 +35,8 @@ open class PocketApplication : Application() {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - began
                 main.post { appendLog("Команда модуля: $action · $target · ${elapsed} мс · $result") }
             }
-            try { backend.videoTransition(action,run.id,run.catalog,run.original,target).also(::logStep) }
+            try { backend.videoTransition(action,run.directSession ?: run.id,run.catalog,run.original,target,
+                direct = run.directSession != null).also(::logStep) }
             catch (e: Exception) { logStep(failureDetails(e)); throw e }
         },{ refreshState ->
             if (refreshState) {

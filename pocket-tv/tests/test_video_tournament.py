@@ -1,6 +1,9 @@
 """Exercise the full visible TV flow; only module calls/provider are substituted.
 Last run uses the shipping Google IFrame adapter and records actual lab availability.
 """
+import hashlib
+import os
+import tempfile
 import json
 import atexit
 import shlex
@@ -85,6 +88,97 @@ sys.excepthook=failure_trace
 sh('settings','put','system','accelerometer_rotation','0')
 sh('settings','put','system','user_rotation','0')
 sh('wm','size','1920x1080');sh('wm','density','320')
+# Keep external launch tests on an isolated AOSP runner. Use the exact stable
+# APK when it is available for this ABI. Test both launch categories even
+# when the store is down or only has a native ARM build.
+def launcher_fixture(tmp, pkg, category):
+    sdk=Path(os.environ['ANDROID_HOME'])
+    tools=sorted(p for p in (sdk/'build-tools').iterdir() if (p/'aapt2').exists())[-1]
+    manifest=tmp/'AndroidManifest.xml'
+    manifest.write_text(f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{pkg}">
+        <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>
+        <application android:hasCode="false" android:label="QA player">
+          <activity android:name="android.app.Activity" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.MAIN"/>
+              <category android:name="android.intent.category.{category}"/>
+            </intent-filter>
+          </activity>
+        </application></manifest>""")
+    apk=tmp/(pkg+'.apk')
+    subprocess.run([tools/'aapt2','link','-I',sdk/'platforms/android-36/android.jar',
+                    '--manifest',manifest,'-o',apk],check=True)
+    subprocess.run([tools/'apksigner','sign','--ks',Path.home()/'.android/debug.keystore',
+                    '--ks-pass','pass:android',apk],check=True)
+    assert 'Success' in adb('install',apk)
+
+def verify_launcher(tmp, pkg, category, store=False):
+    installed=False
+    if store:
+        digest='a91a1412dc43a2ae4fd2a1ab836fcbb9a0196cf45df17d3ee5d69ef491a4f28a'
+        url='https://github.com/slawa99-prog/sv-store-catalog/releases/download/sv-apk-a91a1412dc43a2ae-d5dc616c7fa2/'+digest+'.apk'
+        apk=tmp/'store.apk'
+        if subprocess.run(['curl','-fsSL','--max-time','60',url,'-o',apk]).returncode==0:
+            assert hashlib.sha256(apk.read_bytes()).hexdigest()==digest
+            result=adb('install', apk,check=False)
+            installed='Success' in result
+            note('Verified SV Store package hash. Install on emulator: '+result.strip())
+    if not installed: launcher_fixture(tmp,pkg,category)
+    sh('am','force-stop',PKG)
+    launch()
+    until(lambda: any(n.get('text')=='SmartTube' for n in screen()),20,'No SmartTube shortcut')
+    key('DPAD_LEFT');key('DPAD_RIGHT')
+    focus('SmartTube',['DPAD_DOWN','DPAD_DOWN'])
+    key('DPAD_CENTER')
+    def front():
+        return next((line for line in sh('dumpsys','activity','activities').splitlines()
+            if ('topResumedActivity' in line or 'mResumedActivity' in line) and pkg+'/' in line),None)
+    top=until(front,15,'SmartTube shortcut did not open '+pkg)
+    note(('SV Store 32.80' if installed else category+' fixture')+' launched via remote OK: '+top.strip())
+    if installed:
+        time.sleep(3)
+        screenshot('smarttube-from-home.png')
+    adb('uninstall',pkg)
+
+def verify_direct(interrupted):
+    adb('uninstall',PKG,check=False)
+    assert 'Success' in adb('install',QA)
+    priv('sh','-c','mkdir -p files && touch files/qa-video-fixture'+(' files/qa-interrupted' if interrupted else ''))
+    launch()
+    until(lambda: any(n.get('text') == 'Открыть YouTube' for n in screen()), 20, 'Home not ready')
+    open_tests()
+    focus('Только видеотест',['DPAD_RIGHT']*3)
+    if interrupted:
+        assert any('300/300' in n.get('text','') for n in screen())
+        screenshot('video-interrupted-300.png')
+    else:
+        screenshot('video-no-history.png')
+    assert not record()
+    key('DPAD_CENTER')
+    if interrupted:
+        assert any('сохранённому рейтингу' in n.get('text','') for n in screen())
+        screenshot('video-interrupted-confirm.png')
+    tap('Запустить')
+    until(lambda:record().get('p')=='playing',30,'Manual playback not started')
+    v=record()
+    expected='2025_01_06' if interrupted else 'BASE'
+    assert v['q'][0]==expected and v['o']==expected and v['catalogOnly']!=interrupted,v
+    assert v['direct']==('interrupted-300' if interrupted else ''),v
+    time.sleep(2);key('HOME')
+    until(lambda:record().get('p')=='paused',20,'Manual playback not paused')
+    assert data('qa-live')==data('qa-selection')==('2alt4' if interrupted else 'BASE')
+    assert 'network' not in data('qa-events')
+    note(('Interrupted 300/300' if interrupted else 'No prior session')+
+        ': direct video started via D-pad, restored selection on Home without network scan. '+data('qa-events'))
+
+adb('uninstall',PKG,check=False)
+assert 'Success' in adb('install',QA)
+priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')
+with tempfile.TemporaryDirectory() as temp:
+    verify_launcher(Path(temp),'org.smarttube.stable','LEANBACK_LAUNCHER',store=True)
+    verify_launcher(Path(temp),'org.smarttube.beta','LAUNCHER')
+    verify_launcher(Path(temp),'com.teamsmart.videomanager.tv','LEANBACK_LAUNCHER')
+verify_direct(True)
+verify_direct(False)
 adb('uninstall',PKG,check=False)
 assert 'Success' in adb('install',QA)
 priv('sh','-c','mkdir -p files && touch files/qa-video-fixture files/qa-hold-commit')

@@ -30,7 +30,8 @@ data class TestSnapshot(
     val results: List<ProbeResult> = emptyList(), val tail: String = "", val exitCode: String = "",
     val restore: String = "", val failure: String = "",
     val moduleVersion: String = "", val catalogId: String = "",
-    val cancelRequested: Boolean = false, val restoreStep: String = ""
+    val cancelRequested: Boolean = false, val restoreStep: String = "",
+    val archiveOnly: Boolean = false
 ) {
     fun matches(module: ModuleInfo) = catalogId.isNotEmpty() && catalogId == module.catalogId
     val active get() = status in setOf("starting", "running", "restoring", "cancelling")
@@ -40,12 +41,14 @@ data class TestSnapshot(
         .thenByDescending { it.ok }.thenBy { it.name.lowercase() }) }
     val completeForVideo get() = id.isNotBlank() && status == "completed" && profile == "youtube" &&
         restore != "failed" && !cancelRequested && total > 0 && completed == total
+    // A cached rating has an id even when the module no longer has a session.
+    val liveSession get() = if (archiveOnly) "" else id
     fun reconcile(incoming: TestSnapshot): TestSnapshot {
         if (incoming.id.isNotEmpty()) return if (incoming == this) this else incoming
-        if (incoming.status != "idle" || (!active && status != "completed")) return this
-        // The root session was removed. Keep the scores for manual inspection,
-        // but do not keep polling a phantom run or offer automatic replay.
-        return copy(status = "interrupted", current = "", cancelRequested = false)
+        if (incoming.status != "idle" || id.isEmpty() || archiveOnly) return this
+        // Preserve the receipt and cancellation flag. Never re-arm on reboot.
+        return copy(status = if (active || status == "completed") "interrupted" else status,
+            current = "", archiveOnly = true)
     }
     fun headline(): String = if (active && cancelRequested && status != "restoring") "Останавливаем сетевые проверки…" else when (status) {
         "starting" -> "Подготовка: запуск тестера Pocket"

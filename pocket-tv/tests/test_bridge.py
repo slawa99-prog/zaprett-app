@@ -117,6 +117,30 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual('running',(self.mod/'state').read_text().strip())
         self.assertIn('@@VIDEO changed',switch('try',original))
 
+    def test_manual_video_without_history_and_after_interruption(self):
+        digest = next(l.split(' ',1)[1] for l in self.call('inspect').stdout.splitlines() if l.startswith('@@CATALOG_ID '))
+        session = self.base/'data/session'
+        def step(action, sid, mode='direct', cat=digest):
+            return self.call('video-transition', action, sid, cat, 'general', self.names[1], mode).stdout.strip()
+        self.assertEqual('@@VIDEO changed', step('try', '', 'ranked'))
+        self.assertEqual('@@VIDEO ready', step('try', ''))
+        self.assertEqual('@@VIDEO restored', step('restore-on', ''))
+        self.assertFalse((session/'id').exists())
+        session.mkdir(parents=True, exist_ok=True)
+        for key,val in {'id':'old','state':'running','profile':'youtube','catalog-id':digest}.items():
+            (session/key).write_text(val+'\n')
+        self.assertIn('@@STATE interrupted', self.call('poll').stdout)
+        self.assertEqual('@@VIDEO changed', step('try', 'old', 'ranked'))
+        self.assertEqual('@@VIDEO changed', step('try', ''))
+        self.assertEqual('@@VIDEO changed', step('try', 'old', cat='foreign'))
+        self.assertEqual('@@VIDEO ready', step('try', 'old'))
+        self.assertEqual('general', (self.mod/'config/current-strategy').read_text().strip())
+        self.assertEqual('@@VIDEO restored', step('restore-off', 'old'))
+        self.assertEqual('stopped', (self.mod/'state').read_text().strip())
+        self.assertEqual('running', (session/'state').read_text().strip())
+        (session/'id').write_text('new\n')
+        self.assertEqual('@@VIDEO changed', step('commit', 'old'))
+
     def test_video_needs_results_from_the_current_version_and_edition(self):
         prop = self.mod / 'module.prop'
         def edition(code,label):

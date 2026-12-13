@@ -107,8 +107,14 @@ def launcher_fixture(tmp, pkg, category):
     apk=tmp/(pkg+'.apk')
     subprocess.run([tools/'aapt2','link','-I',sdk/'platforms/android-36/android.jar',
                     '--manifest',manifest,'-o',apk],check=True)
-    subprocess.run([tools/'apksigner','sign','--ks',Path.home()/'.android/debug.keystore',
-                    '--ks-pass','pass:android',apk],check=True)
+    # Android Gradle Plugin can keep its debug key in a private Gradle directory.
+    # These ephemeral, no-code test launchers have their own unrelated test key.
+    test_key=tmp/'launcher-test.p12'
+    if not test_key.exists():
+        subprocess.run(['keytool','-genkeypair','-keystore',test_key,'-storetype','PKCS12',
+                        '-alias','test','-keyalg','RSA','-validity','2','-dname','CN=QA',
+                        '-storepass','android','-keypass','android'],check=True)
+    subprocess.run([tools/'apksigner','sign','--ks',test_key,'--ks-pass','pass:android',apk],check=True)
     assert 'Success' in adb('install',apk)
 
 def verify_launcher(tmp, pkg, category, store=False):
@@ -119,9 +125,18 @@ def verify_launcher(tmp, pkg, category, store=False):
         apk=tmp/'store.apk'
         if subprocess.run(['curl','-fsSL','--max-time','60',url,'-o',apk]).returncode==0:
             assert hashlib.sha256(apk.read_bytes()).hexdigest()==digest
+            sdk=Path(os.environ['ANDROID_HOME'])
+            aapt=sorted((sdk/'build-tools').glob('*/aapt'))[-1]
+            info=subprocess.check_output([aapt,'dump','badging',apk],text=True)
+            assert "package: name='"+pkg+"'" in info
+            note('CPU: '+sh('getprop','ro.product.cpu.abilist').strip()+'; SmartTube APK: '+
+                 ' '.join(x for x in info.splitlines() if x.startswith(('package:', 'native-code:', 'launchable-activity:', 'leanback-launchable-activity:'))))
             result=adb('install', apk,check=False)
             installed='Success' in result
             note('Verified SV Store package hash. Install on emulator: '+result.strip())
+    if store and not installed:
+        note('SV Store build was not installed on this image. Launcher fixture coverage is reported separately.')
+        return
     if not installed: launcher_fixture(tmp,pkg,category)
     sh('am','force-stop',PKG)
     launch()
@@ -174,7 +189,10 @@ adb('uninstall',PKG,check=False)
 assert 'Success' in adb('install',QA)
 priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')
 with tempfile.TemporaryDirectory() as temp:
-    verify_launcher(Path(temp),'org.smarttube.stable','LEANBACK_LAUNCHER',store=True)
+    if '--store' in sys.argv:
+        verify_launcher(Path(temp),'org.smarttube.stable','LEANBACK_LAUNCHER',store=True)
+        sys.exit(0)
+    verify_launcher(Path(temp),'org.smarttube.stable','LEANBACK_LAUNCHER')
     verify_launcher(Path(temp),'org.smarttube.beta','LAUNCHER')
     verify_launcher(Path(temp),'com.teamsmart.videomanager.tv','LEANBACK_LAUNCHER')
 verify_direct(True)

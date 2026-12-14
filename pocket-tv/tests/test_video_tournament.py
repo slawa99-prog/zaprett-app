@@ -220,11 +220,13 @@ def repair_case(name, flags='', session=False, off=False):
         assert events==['try BASE','try A-network-first','try B-slow','commit B-slow'],events
         assert data('qa-live')==data('qa-selection')=='B-slow'
         until(lambda:any(n.get('text')=='Видео работает' for n in screen()),20,'No confirmation')
+        focus('Открыть YouTube и проверить видео',[])
         screenshot('repair-result.png')
     if name=='exhaust':
         assert result['p']=='stopped' and result['exhausted'] and len(result['q'])==5
         assert events[-1].startswith('restore-on ') and data('qa-live')==data('qa-selection')=='BASE'
         until(lambda:any(n.get('text')=='Открыть полный подбор стратегий' for n in screen()),15,'No full scan offer')
+        focus('Открыть полный подбор стратегий',[])
         screenshot('repair-exhausted.png')
     if name=='denied':
         assert result['p']=='stopped' and result['clip']==1 and '150' in result['msg']

@@ -81,6 +81,8 @@ class VideoProbeActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = PocketSurface(resources.displayMetrics.density, hero = true)
             gravity = Gravity.CENTER_VERTICAL
+            clipToPadding = false
+            clipChildren = false
             setPadding(pad, dp(14), pad, dp(14))
         }
         fun line(view: View, after: Int) {

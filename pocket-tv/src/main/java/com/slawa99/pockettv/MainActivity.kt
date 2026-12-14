@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private var pendingUpdateVersion = 0
     private val pageNames = listOf("Главная", "Стратегии", "Подбор", "Журнал", "О приложении", "Диагностика", "Настройки", "Обновление обхода", "Расширенные настройки")
     private val backStack = mutableListOf<Int>()
+    private var followRepair = false
     private val focusByPage = mutableMapOf<Int, String>()
     private val selectionByPage = mutableMapOf<Int, Int>()
     // A video-only retest reuses the network session ID and may elect the same winner.
@@ -62,6 +63,7 @@ class MainActivity : Activity() {
         list?.let { selectionByPage[page] = it.selectedItemPosition.coerceAtLeast(0) }
     }
     private fun focusNavigation() {
+        followRepair = false
         rememberPosition()
         navigationButton().requestFocus()
     }
@@ -213,7 +215,7 @@ class MainActivity : Activity() {
             setOnClickListener { if (app.error.isNotEmpty()) showError() }
         }
         body.addView(status, rowParams())
-        content = FrameLayout(this)
+        content = FrameLayout(this).apply { clipChildren = false }
         body.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(body, LinearLayout.LayoutParams(0, -1, 1f))
         setContentView(root)
@@ -302,12 +304,21 @@ class MainActivity : Activity() {
         return text
     }
     private fun scrolling(parent: ViewGroup, inner: View): ScrollView = ScrollView(this).apply {
-        isFillViewport = false; clipToPadding = false; setPadding(0, 0, dp(5), dp(4))
+        // Keep space for the remote focus zoom without shifting the left edge of the page.
+        val inset = dp((resources.configuration.screenWidthDp / 95).coerceIn(8, 24))
+        isFillViewport = false
+        clipToPadding = false
+        setPadding(inset, dp(3), inset, dp(4))
         defaultFocusHighlightEnabled = false
-        addView(inner, FrameLayout.LayoutParams(-1, -2)); parent.addView(this, ViewGroup.LayoutParams(-1, -1))
+        addView(inner, FrameLayout.LayoutParams(-1, -2))
+        parent.addView(this, FrameLayout.LayoutParams(-1, -1).apply {
+            leftMargin = -inset
+            rightMargin = -inset
+        })
     }
     private fun showPage(index: Int, remember: Boolean = true) {
         if (remember && index != page) { rememberPosition(); backStack.add(page) }
+        if (index != 5) followRepair = false
         if (page == 5 && index != page && app.checkingRepair) app.cancelRepairCheck()
         page = index.coerceIn(0, 8)
         health = null
@@ -346,6 +357,7 @@ class MainActivity : Activity() {
     private fun startRepair() {
         if (page != 5) showPage(5)
         if (!app.video.locksControls && !app.snapshot.active && !app.update.blocksChanges) app.repairYoutube()
+        followRepair = app.checkingRepair || app.video.run?.repair == true
         focusContent()
     }
     private fun buildHome() {
@@ -768,7 +780,7 @@ class MainActivity : Activity() {
             app.error.isNotEmpty() -> "Не удалось выполнить действие. OK — подробности"
             u.installing -> "Обновление устанавливается. Не отключайте питание приставки."
             u.pending && page != 7 -> "Обновление готово. Завершите его в разделе «Обновление обхода»."
-            s.restore == "failed" && m.service != "running" -> "Обход не восстановился после подбора. Откройте помощь."
+            s.restore == "failed" && m.service != "running" -> "Обход не восстановился после подбора. Откройте диагностику."
             (page == 1 || page == 2) && app.notice == s.headline() -> ""
             else -> app.notice
         }
@@ -1039,6 +1051,21 @@ class MainActivity : Activity() {
             val preview = if (full.length <= 32000) full else full.take(4000) +
                 "\n\n[Показаны начало и конец. Полный журнал — в файле «Поделиться».]\n\n" + full.takeLast(28000)
             if (view.text != preview) view.text = preview
+        }
+        // The Stop control disappears while the strategy is being committed or restored.
+        // Transfer focus exactly once, unless the viewer moved to the menu.
+        if (page == 5 && followRepair && !app.checkingRepair && vr?.repair != true) {
+            val key = when (app.help.phase) {
+                "restored" -> "help_youtube"
+                "exhausted" -> "help_tests"
+                else -> "smart_repair"
+            }
+            val action = controls[key]?.takeIf { it.isShown && it.isEnabled }
+            if (action != null && action.requestFocus()) {
+                followRepair = false
+                return
+            }
+            if (idle) followRepair = false
         }
         if (previousFocus != null && !nav.contains(previousFocus) &&
             (previousFocus.visibility != View.VISIBLE || !previousFocus.isEnabled) && list?.hasFocus() != true) {

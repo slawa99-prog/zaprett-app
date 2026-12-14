@@ -5,7 +5,15 @@ import java.io.File
 // Only present in upgradeQa. Provide the Magisk boundary for an unattended APK
 // replacement on AOSP. Receiver, job, preferences and process lifecycle are real.
 class UpgradeQaApplication : PocketApplication() {
-    override fun videoProviderAsset() = if(File(filesDir,"qa-real-player").exists()) super.videoProviderAsset() else "qa_video_provider.js"
+    override fun videoProviderAsset(): String {
+        val live = File(filesDir,"qa-live")
+        return when {
+            File(filesDir,"qa-real-player").exists() -> super.videoProviderAsset()
+            File(filesDir,"qa-refused").exists() -> "qa_refused.js"
+            File(filesDir,"qa-fail-initial").exists() && (!live.exists() || live.readText()=="BASE") -> "qa_failure.js"
+            else -> "qa_video_provider.js"
+        }
+    }
     override fun onCreate() {
         backendFactory = { ctx ->
             if (File(ctx.filesDir,"qa-video-fixture").exists()) QaVideoBackend(ctx.filesDir)
@@ -56,6 +64,7 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
         return when(action){
             "try" -> {
                 val available = when {
+                    File(dir,"qa-exhaust").exists() -> emptyList()
                     photo -> listOf(photoNames.first())
                     !sid.exists() -> listOf("BASE")
                     File(dir,"qa-real-player").exists() -> listOf("B-slow")

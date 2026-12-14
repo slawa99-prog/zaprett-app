@@ -76,6 +76,26 @@ class VideoScoreTest {
         }
     }
 
+    @Test fun recoveryPrefersTestedStrategiesAndNeverTurnsIntoFullScan() {
+        val names = (1..300).map { "s$it" }
+        val s = TestSnapshot("r","completed",300,catalogId="now",
+            results=names.mapIndexed { i,name -> ProbeResult(name,"OK",300-i,300,0,0,0,0) })
+        val m = ModuleInfo(strategies=names,selected="s77",catalogId="now")
+        val past = listOf(VideoMark("s13","pass",1400),VideoMark("s18","pass",1030),
+            VideoMark("bad","pass",700),VideoMark("s19","stall"))
+        assertEquals(listOf("s77","s99","s18","s13","s1"),VideoRank.recoveryCandidates(s,m,"s99",past,"s99"))
+        assertEquals(listOf("s77","s18","s13"),VideoRank.recoveryCandidates(s.copy(catalogId="old"),m,"",past,""))
+        assertEquals(listOf("s77"),VideoRank.recoveryCandidates(TestSnapshot(),m,"",emptyList(),""))
+        assertTrue(VideoRank.recoveryCandidates(s.copy(status="running"),m,"",past,"").isEmpty())
+        assertTrue(VideoRank.recoveryCandidates(s,m.copy(selected="removed"),"",past,"").isEmpty())
+    }
+    @Test fun repairStopsAtFirstVerifiedPlaybackWithoutChangingComparisonRules() {
+        val marks=listOf(VideoMark("A","stall"),VideoMark("B","no_service"),VideoMark("C","pass",1900))
+        assertEquals(VideoDecision.Apply(marks.last()),VideoRank.recoveryDecision(marks,5))
+        assertEquals(VideoDecision.Continue,VideoRank.decide(marks,5))
+        assertEquals(VideoDecision.KeepOriginal(0),VideoRank.recoveryDecision(marks.take(2),2))
+        assertEquals(VideoDecision.Continue,VideoRank.recoveryDecision(marks.take(2),3))
+    }
     @Test fun lateProgressCannotEraseAFreezeOrAnInterruption() {
         val frozen = VideoMeter(0)
         frozen.sample(0,1,0.0)

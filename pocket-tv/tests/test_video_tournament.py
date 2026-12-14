@@ -26,10 +26,10 @@ def adb(*args, check=True):
 def sh(*args,check=True): return adb('shell',shlex.join(args),check=check)
 def priv(*args,check=True):return sh('run-as',PKG,*args,check=check)
 def data(name):return priv('cat','files/'+name,check=False).strip()
-def record():
+def record(key="run"):
     raw=priv('cat','shared_prefs/video_tournament.xml',check=False)
     try:
-        return json.loads(ET.fromstring(raw).find("string[@name='run']").text)
+        return json.loads(ET.fromstring(raw).find(f"string[@name='{key}']").text)
     except (AttributeError,ValueError,ET.ParseError):return {}
 def until(fun,seconds,why):
     deadline=time.monotonic()+seconds
@@ -142,7 +142,7 @@ def verify_launcher(tmp, pkg, category, store=False):
     launch()
     until(lambda: any(n.get('text')=='SmartTube' for n in screen()),20,'No SmartTube shortcut')
     key('DPAD_LEFT');key('DPAD_RIGHT')
-    focus('SmartTube',['DPAD_DOWN','DPAD_DOWN'])
+    focus('SmartTube',['DPAD_RIGHT','DPAD_RIGHT'])
     key('DPAD_CENTER')
     def front():
         return next((line for line in sh('dumpsys','activity','activities').splitlines()
@@ -188,6 +188,58 @@ def verify_direct(interrupted):
 adb('uninstall',PKG,check=False)
 assert 'Success' in adb('install',QA)
 priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')
+def repair_case(name, flags='', session=False, off=False):
+    sh('am','force-stop',PKG)
+    assert 'Success' in sh('pm','clear',PKG)
+    priv('sh','-c','mkdir -p files && touch files/qa-video-fixture '+flags)
+    if session: priv('sh','-c','printf repair > files/qa-session')
+    if off: priv('sh','-c','printf off > files/qa-live')
+    launch()
+    label='Включить обход' if off else 'Открыть YouTube'
+    until(lambda:any(n.get('text')==label for n in screen()),25,'Home not ready for '+name)
+    key('DPAD_LEFT');key('DPAD_RIGHT')
+    focus('Исправить YouTube',['DPAD_DOWN'])
+    if name=='healthy': screenshot('repair-home.png')
+    key('DPAD_CENTER')
+    def repair(): return record("repair")
+    until(lambda:repair().get('repair'),35,'No repair receipt for '+name+' '+str([n.get('text') for n in screen()]))
+    if name in ('healthy','stop'):
+        until(lambda:repair().get('p')=='playing',20,'No visible player')
+        until(lambda:any(n.get('text','').startswith('Воспроизведение  ') for n in screen()),18,'Player failed to advance')
+        if off: key('BACK')
+        else: screenshot('repair-player.png')
+    until(lambda:repair().get('p') in ['stopped','done','paused'],95,'No repair result for '+name)
+    result=repair()
+    events=priv('sh','-c','if [ -f files/qa-events ];then cat files/qa-events;fi').splitlines()
+    note(name+': '+str(result)+' actions '+str(events))
+    assert not record() and 'network' not in events
+    if name=='healthy':
+        assert result['p']=='done' and result['win']=='BASE' and not events and result['observeOnly']
+    if name=='salvage':
+        assert result['p']=='done' and result['win']=='B-slow' and result['q'][0]=='BASE'
+        assert events==['try BASE','try A-network-first','try B-slow','commit B-slow'],events
+        assert data('qa-live')==data('qa-selection')=='B-slow'
+        until(lambda:any(n.get('text')=='Видео работает' for n in screen()),20,'No confirmation')
+        screenshot('repair-result.png')
+    if name=='exhaust':
+        assert result['p']=='stopped' and result['exhausted'] and len(result['q'])==5
+        assert events[-1].startswith('restore-on ') and data('qa-live')==data('qa-selection')=='BASE'
+        until(lambda:any(n.get('text')=='Открыть полный подбор стратегий' for n in screen()),15,'No full scan offer')
+        screenshot('repair-exhausted.png')
+    if name=='denied':
+        assert result['p']=='stopped' and result['clip']==1 and '150' in result['msg']
+        assert not result['rows'] and not events and not result['win']
+    if name=='stop':
+        assert result['p']=='stopped' and events==['try BASE','restore-off BASE']
+        assert data('qa-selection')=='BASE' and data('qa-live')=='off'
+if '--repair' in sys.argv:
+    repair_case('healthy')
+    repair_case('salvage','files/qa-fail-initial',session=True)
+    repair_case('exhaust','files/qa-fail-initial files/qa-exhaust',session=True)
+    repair_case('denied','files/qa-refused')
+    repair_case('stop',off=True)
+    sys.exit(0)
+
 with tempfile.TemporaryDirectory() as temp:
     if '--store' in sys.argv:
         verify_launcher(Path(temp),'org.smarttube.stable','LEANBACK_LAUNCHER',store=True)

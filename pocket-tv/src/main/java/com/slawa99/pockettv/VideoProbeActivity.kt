@@ -22,7 +22,7 @@ class VideoProbeActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val clock get() = SystemClock.elapsedRealtime()
     private lateinit var status: TextView
-    private lateinit var playback: ProgressBar
+    private lateinit var playback: PlaybackDial
     private var view: WebView? = null
     private lateinit var stop: Button
     private var meter = VideoMeter(0)
@@ -54,6 +54,9 @@ class VideoProbeActivity : Activity() {
         val count = intent.getIntExtra("count", 1)
         val group = (idx - 1) / VideoRank.GROUP + 1
         val passes = intent.getIntExtra("passes", 0)
+        val repair = intent.getBooleanExtra("repair",false)
+        val observe = intent.getBooleanExtra("observeOnly",false)
+        val leader = intent.getStringExtra("leader").orEmpty()
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.sv_pocket_wordmark)
@@ -61,9 +64,9 @@ class VideoProbeActivity : Activity() {
             contentDescription = getString(R.string.app_name)
         }
         header.addView(logo, LinearLayout.LayoutParams(dp(140), dp(23)))
-        header.addView(label("Видеотест YouTube", 18f).apply { setPadding(dp(18), 0, 0, 0) },
+        header.addView(label(if (repair) "Восстановление YouTube" else "Видеотест YouTube", if (compact) 16f else 18f).apply { setPadding(dp(18), 0, 0, 0) },
             LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(label("Группа $group   ·   Стратегия $idx из $count", 14f, PocketColors.muted))
+        header.addView(label((if (repair) "" else "Группа $group   ·   ") + "Стратегия $idx из $count", 14f, PocketColors.muted))
         page.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) })
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val frame = FrameLayout(this).apply {
@@ -83,37 +86,46 @@ class VideoProbeActivity : Activity() {
         fun line(view: View, after: Int) {
             panel.addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(after) })
         }
-        line(label("Текущая стратегия", 14f, PocketColors.muted), 6)
+        line(label(when {
+            observe -> "Проверка без перезапуска"
+            repair && idx == 1 -> "После запуска обхода"
+            repair -> "Запасная стратегия"
+            else -> "Текущая стратегия"
+        }, 14f, PocketColors.muted), 4)
         line(label(intent.getStringExtra("candidate").orEmpty(), if (compact) 20f else 25f).apply {
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
-        }, if (compact) 13 else 22)
-        line(label(if (passes >= VideoRank.MIN_PASSES) "Прошли $passes  ·  Завершаем группу"
-            else "Прошли проверку  $passes из ${VideoRank.MIN_PASSES}", if (compact) 14f else 16f, PocketColors.mint), 9)
-        val segments = LinearLayout(this)
-        repeat(VideoRank.MIN_PASSES) { index ->
-            val segment = View(this).apply {
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(if (index < passes) PocketColors.mint else Color.rgb(59, 81, 109))
-                    cornerRadius = dp(4).toFloat()
+        }, if (compact) 6 else 10)
+        playback = PlaybackDial(this)
+        panel.addView(playback,LinearLayout.LayoutParams(-1, dp(if (compact) 72 else 106)).apply { bottomMargin=dp(8) })
+        if (!repair) {
+            line(label(if (passes >= VideoRank.MIN_PASSES) "Прошли $passes  ·  Завершаем группу"
+                else "Прошли проверку  $passes из ${VideoRank.MIN_PASSES}", if (compact) 13f else 15f, PocketColors.mint), 7)
+            val segments = LinearLayout(this)
+            repeat(VideoRank.MIN_PASSES) { index ->
+                val segment = View(this).apply {
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(if (index < passes) PocketColors.mint else Color.rgb(59, 81, 109))
+                        cornerRadius = dp(4).toFloat()
+                    }
                 }
+                segments.addView(segment, LinearLayout.LayoutParams(0, dp(6), 1f).apply {
+                    if (index > 0) marginStart = dp(5)
+                })
             }
-            segments.addView(segment, LinearLayout.LayoutParams(0, dp(6), 1f).apply {
-                if (index > 0) marginStart = dp(4)
-            })
+            line(segments, 9)
+            if (leader.isNotBlank()) line(label("Лидер  ·  $leader",14f,PocketColors.gold).apply {
+                maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
+            },6)
+        } else {
+            line(label("Проверяем 20 секунд без пауз",if (compact) 13f else 15f, PocketColors.mint),8)
         }
-        line(segments, if (compact) 14 else 22)
         if (intent.getIntExtra("clip", 0) == 1) line(label("Резервный ролик", 13f, PocketColors.muted), 6)
-        status = label("Открываем видеоплеер…", if (compact) 14f else 16f)
-        line(status, 6)
-        playback = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 20
-            progressTintList = android.content.res.ColorStateList.valueOf(PocketColors.blue)
-        }
-        line(playback, if (compact) 12 else 18)
+        status = label("Открываем видеоплеер…", if (compact) 13f else 15f)
+        line(status, if (compact) 8 else 12)
         stop = PocketButton(this, PocketIcon.STOP).apply {
-            text = "Остановить видеотест"
+            text = if (repair) "Остановить" else "Остановить видеотест"
             textSize = if (compact) 14f else 15f
             tag = "stop_video"
             setOnClickListener { end("stop","Видеотест остановлен.") }
@@ -196,7 +208,7 @@ class VideoProbeActivity : Activity() {
             }
             if (blocked){blocked=false;meter=VideoMeter(clock);stop.requestFocus()}
             val state=a.optInt(3,-1);val done=meter.sample(clock,state,a.optDouble(4,0.0),a.optInt(5,0))
-            playback.progress = meter.seconds
+            playback.seconds = meter.seconds
             status.text=when { meter.startup>0->"Воспроизведение  ${meter.seconds} из 20 с"
                 a.optBoolean(0)->"Ждём начала воспроизведения…"; else->"Загружаем плеер YouTube…" }
             if(done!=null)end(done,if(done=="pass") "" else "Состояние плеера: $state; прошло ${meter.seconds} с видео.",meter.startup)

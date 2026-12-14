@@ -10,15 +10,16 @@ import android.widget.Button
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Lightweight native artwork: no animation loop, bitmap downloads or extra dependencies. */
+/** Native Android TV surfaces and icons, using the bundled artwork. */
 internal object PocketColors {
-    val background = Color.rgb(8, 12, 21)
-    val rail = Color.rgb(11, 16, 27)
-    val card = Color.rgb(22, 30, 45)
-    val ink = Color.rgb(246, 249, 255)
+    val background = Color.rgb(8, 13, 22)
+    val rail = Color.rgb(10, 17, 28)
+    val card = Color.rgb(20, 30, 44)
+    val ink = Color.rgb(245, 247, 250)
     val muted = Color.rgb(177, 191, 212)
-    val mint = Color.rgb(92, 238, 210)
-    val blue = Color.rgb(128, 187, 255)
+    val mint = Color.rgb(53, 242, 165)
+    val blue = Color.rgb(72, 207, 255)
+    val gold = Color.rgb(255, 209, 102)
     val violet = Color.rgb(188, 169, 255)
     val disabled = Color.rgb(121, 136, 158)
     val warning = Color.rgb(255, 199, 144)
@@ -26,11 +27,18 @@ internal object PocketColors {
 
 internal class AmbientBackground : Drawable() {
     private val paint = Paint()
+    private val edge = Paint()
     override fun onBoundsChange(bounds: Rect) {
-        paint.shader = RadialGradient(bounds.width() * .80f, 0f, bounds.width().coerceAtLeast(1) * .75f,
-            Color.rgb(20, 33, 54), PocketColors.background, Shader.TileMode.CLAMP)
+        val w = bounds.width().coerceAtLeast(1).toFloat()
+        paint.shader = RadialGradient(w*.84f, 0f, w*.72f,
+            Color.rgb(14, 43, 58), PocketColors.background, Shader.TileMode.CLAMP)
+        edge.shader = RadialGradient(w*.07f, bounds.bottom.toFloat(), w*.57f,
+            Color.argb(46, 26, 83, 125), Color.TRANSPARENT, Shader.TileMode.CLAMP)
     }
-    override fun draw(canvas: Canvas) = canvas.drawRect(bounds, paint)
+    override fun draw(canvas: Canvas) {
+        canvas.drawRect(bounds, paint)
+        canvas.drawRect(bounds, edge)
+    }
     override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
     override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter; invalidateSelf() }
     @Deprecated("Deprecated in Android") override fun getOpacity() = PixelFormat.OPAQUE
@@ -44,8 +52,9 @@ internal class HomeCover(context: Context) : Drawable() {
     private val area = RectF()
     private val density = context.resources.displayMetrics.density
     private val radius = 20 * density
-    private val base = Color.rgb(16, 32, 57)
+    private val base = Color.rgb(12, 32, 45)
     private var fade: Shader? = null
+    private var aura: Shader? = null
     override fun onBoundsChange(bounds: Rect) {
         if (bounds.isEmpty) return
         area.set(bounds)
@@ -56,14 +65,18 @@ internal class HomeCover(context: Context) : Drawable() {
             setScale(scale, scale)
             postTranslate(left, top)
         })
-        fade = LinearGradient(left, 0f, left + bitmap.width * scale * .40f, 0f,
-            base, Color.argb(0, 16, 32, 57), Shader.TileMode.CLAMP)
+        fade = LinearGradient(left, 0f, left + bitmap.width * scale * .46f, 0f,
+            base, Color.argb(0, 12, 32, 45), Shader.TileMode.CLAMP)
+        aura = RadialGradient(area.left, area.top, area.width()*.57f,
+            Color.argb(60, 12, 147, 130), Color.TRANSPARENT, Shader.TileMode.CLAMP)
     }
     override fun draw(canvas: Canvas) {
         paint.style = Paint.Style.FILL
         paint.shader = image
         canvas.drawRoundRect(area, radius, radius, paint)
         paint.shader = fade
+        canvas.drawRoundRect(area, radius, radius, paint)
+        paint.shader = aura
         canvas.drawRoundRect(area, radius, radius, paint)
         paint.shader = null
         paint.style = Paint.Style.STROKE
@@ -111,11 +124,11 @@ internal class PocketSurface(private val density: Float, private val hero: Boole
             focused && navigation -> PocketColors.mint
             focused && prominent -> PocketColors.ink
             prominent && enabled -> PocketColors.mint
-            focused -> Color.rgb(32, 60, 77)
-            selected -> Color.rgb(17, 54, 59)
+            focused -> Color.rgb(27, 67, 83)
+            selected -> Color.rgb(12, 58, 55)
             else -> PocketColors.card
         }
-        if (!focused && (hero || tileAccent != null)) paint.shader = gradient
+        if (!focused && !selected && (hero || tileAccent != null)) paint.shader = gradient
         paint.alpha = if (enabled || hero) 255 else 140
         canvas.drawRoundRect(rect, radius, radius, paint)
         paint.shader = null
@@ -128,6 +141,11 @@ internal class PocketSurface(private val density: Float, private val hero: Boole
             else -> Color.argb(42, 155, 181, 216)
         }
         canvas.drawRoundRect(rect, radius, radius, paint)
+        if (navigation && selected && !focused) {
+            paint.style = Paint.Style.FILL
+            paint.color = PocketColors.mint
+            canvas.drawRoundRect(2*density,rect.height()*.28f,5*density,rect.height()*.78f,2*density,2*density,paint)
+        }
     }
     override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
     override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter; invalidateSelf() }
@@ -135,7 +153,7 @@ internal class PocketSurface(private val density: Float, private val hero: Boole
 }
 
 internal enum class PocketIcon { HOME, HELP, SETTINGS, YOUTUBE, SMARTTUBE, DOWNLOAD, REFRESH, POWER,
-    CHEVRON, CHECK, CLOSE, LIST, SEARCH, LOG, INFO, COPY, SHARE, BACK, STOP, AUTO }
+    CHEVRON, CHECK, CLOSE, LIST, SEARCH, LOG, INFO, COPY, SHARE, BACK, STOP, AUTO, TROPHY, PULSE, GLOBE, PLAY }
 
 internal class PocketIconDrawable(var kind: PocketIcon, var symbolColor: Int = PocketColors.ink) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -165,6 +183,22 @@ internal class PocketIconDrawable(var kind: PocketIcon, var symbolColor: Int = P
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 path.close(); canvas.drawPath(path, paint); canvas.drawCircle(12f,12f,3.5f,paint)
+            }
+            PocketIcon.TROPHY -> {
+                line(canvas,6f,3f,18f,3f,18f,8f,17f,12f,15f,14f,12f,15f,9f,14f,7f,12f,6f,8f,6f,3f)
+                line(canvas,6f,5f,2f,5f,2f,8f,4f,11f,7f,12f)
+                line(canvas,18f,5f,22f,5f,22f,8f,20f,11f,17f,12f)
+                line(canvas,12f,15f,12f,20f); line(canvas,7f,21f,17f,21f)
+            }
+            PocketIcon.PULSE -> line(canvas,2f,12f,6f,12f,9f,4f,14f,20f,17f,12f,22f,12f)
+            PocketIcon.GLOBE -> {
+                canvas.drawCircle(12f,12f,9f,paint);canvas.drawOval(8f,3f,16f,21f,paint)
+                line(canvas,3f,12f,21f,12f)
+            }
+            PocketIcon.PLAY -> {
+                canvas.drawCircle(12f,12f,9f,paint)
+                paint.style=Paint.Style.FILL
+                line(canvas,10f,7.8f,16.3f,12f,10f,16.2f,10f,7.8f)
             }
             PocketIcon.HELP -> {
                 canvas.drawCircle(12f,12f,9f,paint)
@@ -251,11 +285,17 @@ internal class PocketButton(context: Context, icon: PocketIcon? = null,
         isFocusable = true
         isFocusableInTouchMode = true
     }
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        val factor = if (gainFocus) (if (navigation) 1.025f else 1.018f) else 1f
+        animate().scaleX(factor).scaleY(factor).setDuration(145).start()
+    }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val tint = when {
             !isEnabled -> PocketColors.disabled
             navigation || prominent -> currentTextColor
+            iconKind == PocketIcon.SMARTTUBE -> PocketColors.blue
             else -> tileAccent ?: if (isFocused) PocketColors.mint else PocketColors.muted
         }
         iconKind?.let {

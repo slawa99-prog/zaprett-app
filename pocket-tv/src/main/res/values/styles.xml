@@ -1,12 +1,12 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">#5CEED2</item>
-        <item name="android:colorControlHighlight">#405CEED2</item>
-        <item name="android:windowBackground">#080C15</item>
-        <item name="android:colorBackground">#161E2D</item>
-        <item name="android:navigationBarColor">#080C15</item>
-        <item name="android:statusBarColor">#080C15</item>
+        <item name="android:colorAccent">#35F2A5</item>
+        <item name="android:colorControlHighlight">#4035F2A5</item>
+        <item name="android:windowBackground">#080D16</item>
+        <item name="android:colorBackground">#141E2C</item>
+        <item name="android:navigationBarColor">#080D16</item>
+        <item name="android:statusBarColor">#080D16</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:alertDialogTheme">@style/PocketDialog</item>
         <item name="android:windowLightStatusBar">false</item>
@@ -14,8 +14,8 @@
     </style>
     <style name="PocketDialog" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">#5CEED2</item>
-        <item name="android:colorBackground">#161E2D</item>
+        <item name="android:colorAccent">#35F2A5</item>
+        <item name="android:colorBackground">#141E2C</item>
         <item name="android:textColorPrimary">#F6F9FF</item>
         <item name="android:textColorSecondary">#B1BFD4</item>
         <item name="android:windowBackground">@drawable/dialog_surface</item>

@@ -12,7 +12,7 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 data class HelpReport(val title: String = "Поможем восстановить YouTube", val detail: String =
-    "Проверим интернет и состояние обхода, затем предложим следующий шаг.", val ready: Boolean = false, val offline: Boolean = false,
+    "Сначала проверим подключение и видео. При необходимости перезапустим обход и попробуем сохранённые стратегии.", val ready: Boolean = false, val offline: Boolean = false,
     val phase: String = "check")
 
 open class PocketApplication : Application() {
@@ -35,13 +35,33 @@ open class PocketApplication : Application() {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - began
                 main.post { appendLog("Команда модуля: $action · $target · ${elapsed} мс · $result") }
             }
-            try { backend.videoTransition(action,run.directSession ?: run.id,run.catalog,run.original,target,
-                direct = run.directSession != null).also(::logStep) }
+            try {
+                val result = when {
+                    action == "verify" -> {
+                        val observed = backend.readState()
+                        val checked = observed.module
+                        when {
+                            observed.test.active || observed.test.id != run.directSession || observed.update.blocksChanges ||
+                                checked == null || checked.catalogId != run.catalog || checked.selected != target -> "changed"
+                            checked.service != "running" -> "error: Сервис не запущен. Повторите проверку."
+                            videoNetwork() != run.network -> "error: Подключение изменилось. Повторите проверку."
+                            else -> "committed"
+                        }
+                    }
+                    run.repair && (action == "try" || action == "commit") && videoNetwork() != run.network ->
+                        "error: Подключение изменилось. Повторите проверку."
+                    else -> backend.videoTransition(action,run.directSession ?: run.id,run.catalog,run.original,target,
+                        direct = run.directSession != null)
+                }
+                result.also(::logStep)
+            }
             catch (e: Exception) { logStep(failureDetails(e)); throw e }
         },{ refreshState ->
             if (refreshState) {
-                val result = video.run
-                if (result?.phase == "done" && video.matches(snapshot, module)) {
+                val result = video.lastEvent
+                if (result?.repair == true) {
+                    finishRepair(result)
+                } else if (result?.phase == "done" && video.matches(snapshot, module)) {
                     module = module.copy(selected = result.winner)
                 }
             }
@@ -234,7 +254,7 @@ open class PocketApplication : Application() {
                 appendLog(output); module = m; update = state.update; accept(s); connected = true
                 val expected = if (command == "stop") "stopped" else "running"
                 if (m.service != expected || command == "apply" && m.selected != argument) {
-                    error = "Не удалось подтвердить выполнение команды. Проверьте состояние обхода в разделе «Помощь»."
+                    error = "Не удалось подтвердить выполнение команды. Проверьте состояние обхода в разделе «Диагностика»."
                     appendLog(error)
                     return@post
                 }
@@ -334,6 +354,95 @@ open class PocketApplication : Application() {
         notice = "Вы сообщили: видео не работает со стратегией ${module.selected}"
         notifyChanged()
     }
+    var checkingRepair = false
+        private set
+    fun cancelRepairCheck() {
+        if (!checkingRepair) return
+        checkingRepair = false
+        help = HelpReport("Проверка отменена", "Настройки не изменялись.")
+        notifyChanged()
+    }
+
+    private fun finishRepair(v: VideoRun) {
+        helpAlternatives = false
+        val success = v.phase == "done"
+        if (success) {
+            module = module.copy(selected=v.winner,service="running")
+            val start = java.lang.String.format(java.util.Locale.forLanguageTag("ru"), "%.1f",
+                v.rows.first { it.name == v.winner }.startMs / 1000.0)
+            val action = when {
+                v.observeOnly -> "Перезапуск не понадобился."
+                v.winner != v.original -> "Включена запасная стратегия ${v.winner}."
+                v.wasOn -> "Помог перезапуск обхода."
+                else -> "Обход включён."
+            }
+            help = HelpReport("Видео работает", "$action\n20 секунд без пауз  ·  Старт за $start с", true, phase="restored")
+        } else {
+            help = HelpReport(when {
+                v.exhausted -> "Нужен полный подбор"
+                v.phase == "paused" -> "Восстановление прервано"
+                else -> "Восстановление остановлено"
+            }, v.message, true, phase=if (v.exhausted) "exhausted" else "inconclusive")
+        }
+        appendLog("Восстановление YouTube · " + v.diagnosticText())
+    }
+
+    // One foreground request. No selection change until a real player has been observed.
+    fun repairYoutube() {
+        if (checkingRepair || busy.isNotEmpty() || updateRequested || update.blocksChanges || cancelInFlight ||
+            video.locksControls || snapshot.active || polling) return
+        val epoch = stateEpoch
+        checkingRepair = true
+        helpAlternatives = false
+        prefs.edit().remove("awaiting_video").apply()
+        help = HelpReport("Проверяем интернет", "Проверим подключение, затем запустим контрольный ролик.", phase="checking")
+        operation("Проверяем интернет…", finished = {
+            if (checkingRepair) {
+                checkingRepair = false
+                if (!video.locksControls && help.phase == "checking") {
+                    help = HelpReport("Проверка прервана", error.ifEmpty { "Повторите попытку." })
+                }
+                notifyChanged()
+            }
+        }) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val active = cm.activeNetwork
+            val caps = cm.getNetworkCapabilities(active)
+            val verified = active != null && caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) &&
+                (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || probeInternet())
+            if (!verified || active == null) {
+                main.post { if (checkingRepair) help = HelpReport("Нет доступа к интернету",
+                    "Проверьте Wi-Fi или кабель. Настройки обхода не изменялись.", offline=true) }
+                return@operation
+            }
+            main.post {
+                if (checkingRepair) {
+                    help = HelpReport("Проверяем модуль", "Интернет доступен. Читаем состояние обхода и сохранённые результаты.", phase="checking")
+                    notifyChanged()
+                }
+            }
+            val state = backend.readState()
+            persist(state.test, epoch)
+            main.post {
+                if (!checkingRepair || epoch != stateEpoch) return@post
+                update = state.update
+                val m = state.module
+                if (m != null) { module = m; connected = true }
+                accept(state.test)
+                val issue = when {
+                    cm.activeNetwork != active -> "Сеть изменилась. Повторите проверку."
+                    update.blocksChanges -> "Сначала завершите обновление модуля."
+                    snapshot.active -> "Дождитесь окончания подбора."
+                    m == null -> "Проверьте доступ к модулю в Magisk."
+                    else -> video.startRepair(snapshot, m, active.networkHandle, if (canRestore) confirmedName else "")
+                }
+                if (issue != null) help = HelpReport("Восстановление недоступно", issue)
+                else help = HelpReport("Проверяем видео", "Оставьте SV Pocket открытым.", phase="checking")
+            }
+        }
+    }
+
     fun diagnose() = operation("Проверяем интернет…") {
         val epoch = stateEpoch
         val network = getSystemService(ConnectivityManager::class.java)
@@ -464,6 +573,6 @@ open class PocketApplication : Application() {
             finally { main.post { busy = ""; if (updateOperation) updateRequested = false; notifyChanged(); finished() } }
         }
     }
-    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nСессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; ${prefs.getString("fast_start_last", "автопроверка ещё не выполнялась")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
+    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nСессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; ${prefs.getString("fast_start_last", "автопроверка ещё не выполнялась")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
     fun serviceLabel(status: String) = when (status) { "running" -> "включён"; "stopped" -> "выключен"; "degraded" -> "нужен перезапуск"; else -> "состояние неизвестно" }
 }

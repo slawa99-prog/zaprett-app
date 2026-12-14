@@ -40,7 +40,7 @@ class MainActivity : Activity() {
     private val controls = mutableMapOf<String, Button>()
     private var page = 0
     private var pendingUpdateVersion = 0
-    private val pageNames = listOf("Главная", "Стратегии", "Подбор", "Журнал", "О приложении", "Помощь", "Настройки", "Обновление обхода", "Расширенные настройки")
+    private val pageNames = listOf("Главная", "Стратегии", "Подбор", "Журнал", "О приложении", "Диагностика", "Настройки", "Обновление обхода", "Расширенные настройки")
     private val backStack = mutableListOf<Int>()
     private val focusByPage = mutableMapOf<Int, String>()
     private val selectionByPage = mutableMapOf<Int, Int>()
@@ -72,6 +72,7 @@ class MainActivity : Activity() {
         if (list != null) { list?.requestFocus(); list?.setSelection(selectionByPage[page] ?: 0); return }
         window.decorView.findViewWithTag<View>("about_scroll")?.requestFocus()
     }
+    private var health: View? = null
     private var info: TextView? = null
     private var heroEmblem: HeroEmblem? = null
     private var subtitle: TextView? = null
@@ -105,6 +106,7 @@ class MainActivity : Activity() {
         return try {
             startActivityForResult(Intent(this,VideoProbeActivity::class.java)
                 .putExtra("token",t.token).putExtra("candidate",t.name).putExtra("index",t.index).putExtra("count",t.total)
+                .putExtra("repair",t.repair).putExtra("observeOnly",t.observeOnly).putExtra("leader",t.leader)
                 .putExtra("network",t.network).putExtra("clip",t.clip).putExtra("passes",t.passes).putExtra("reply",reply),rc)
             true
         } catch(e:Exception){ probeRequests.remove(rc);false }
@@ -138,7 +140,9 @@ class MainActivity : Activity() {
         val compact = resources.configuration.screenWidthDp < 850
         val root = LinearLayout(this).apply { background = AmbientBackground() }
         val rail = vertical().apply {
-            setBackgroundColor(PocketColors.rail)
+            clipChildren = false
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.rgb(13,28,40), PocketColors.rail, Color.rgb(9,18,31)))
             setPadding(dp(if (compact) 10 else 16), dp(24), dp(12), dp(20))
         }
         rail.addView(brandLogo().apply { tag = "app_name" }, LinearLayout.LayoutParams(-1, dp(25)).apply {
@@ -151,7 +155,7 @@ class MainActivity : Activity() {
             val icon = when (index) {
                 0 -> PocketIcon.HOME
                 2 -> PocketIcon.SEARCH
-                5 -> PocketIcon.HELP
+                5 -> PocketIcon.PULSE
                 else -> PocketIcon.SETTINGS
             }
             val button = PocketButton(this, icon, navigation = true).apply {
@@ -187,7 +191,7 @@ class MainActivity : Activity() {
         root.addView(View(this).apply { setBackgroundColor(Color.argb(35, 155, 181, 216)) },
             LinearLayout.LayoutParams(1, -1))
         val inset = dp(if (compact) 15 else 24)
-        val body = vertical().apply { setPadding(inset, dp(17), inset, dp(13)) }
+        val body = vertical().apply { clipChildren = false; setPadding(inset, dp(17), inset, dp(13)) }
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         title = label("", if (compact) 22 else 26, ink, true).apply {
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
@@ -224,11 +228,11 @@ class MainActivity : Activity() {
         app.checkUpdates(automatic = true)
         app.main.postDelayed(ticker, 3000)
     }
-    override fun onPause() { resumed=false; app.main.removeCallbacks(videoTick); app.video.detach(); app.remove(observer); app.main.removeCallbacks(ticker); super.onPause() }
+    override fun onPause() { resumed=false; if (app.checkingRepair) app.cancelRepairCheck(); app.main.removeCallbacks(videoTick); app.video.detach(); app.remove(observer); app.main.removeCallbacks(ticker); super.onPause() }
     override fun onSaveInstanceState(outState: Bundle) { outState.putInt("page", page); outState.putIntArray("back_stack", backStack.toIntArray()); super.onSaveInstanceState(outState) }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun vertical() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun vertical() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
     private fun brandLogo() = ImageView(this).apply {
         setImageResource(R.drawable.sv_pocket_wordmark)
         contentDescription = getString(R.string.app_name)
@@ -253,7 +257,7 @@ class MainActivity : Activity() {
     }
     private fun rowParams() = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
     private fun addControl(parent: LinearLayout, key: String, caption: String, action: () -> Unit): Button {
-        val b = PocketButton(this, controlIcon(key), prominent = key in setOf("install_update", "reboot_update", "video_yes"),
+        val b = PocketButton(this, controlIcon(key), prominent = key in setOf("install_update", "reboot_update", "video_yes", "smart_repair"),
             arrow = key.startsWith("home_") || key.startsWith("open_")).apply {
             id = View.generateViewId(); text = caption; tag = key
             setOnClickListener { action() }
@@ -263,7 +267,9 @@ class MainActivity : Activity() {
     private fun controlIcon(key: String): PocketIcon = when (key) {
         "home_primary", "help_youtube" -> PocketIcon.YOUTUBE
         "home_smarttube", "help_smarttube" -> PocketIcon.SMARTTUBE
-        "home_help", "video_no" -> PocketIcon.HELP
+        "smart_repair", "home_help" -> PocketIcon.PULSE
+        "repair_stop" -> PocketIcon.STOP
+        "video_no" -> PocketIcon.HELP
         "home_update", "open_updates", "install_update", "help_update" -> PocketIcon.DOWNLOAD
         "check_update", "refresh", "help_repair", "restart" -> PocketIcon.REFRESH
         "start", "reboot_update" -> PocketIcon.POWER
@@ -302,7 +308,9 @@ class MainActivity : Activity() {
     }
     private fun showPage(index: Int, remember: Boolean = true) {
         if (remember && index != page) { rememberPosition(); backStack.add(page) }
+        if (page == 5 && index != page && app.checkingRepair) app.cancelRepairCheck()
         page = index.coerceIn(0, 8)
+        health = null
         controls.clear(); content.removeAllViews(); info = null; subtitle = null; heroEmblem = null
         progressTitle = null; progressCount = null; progress = null; list = null; adapter = null; journal = null
         title.text = pageNames[page]
@@ -328,113 +336,135 @@ class MainActivity : Activity() {
         val first = controls.values.firstOrNull { it.visibility == View.VISIBLE && it.isEnabled }
         navigationButton().nextFocusRightId = first?.id ?: list?.id ?: View.NO_ID
         list?.setSelection(selectionByPage[page] ?: 0)
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            content.alpha = .55f
+            content.translationX = dp(8).toFloat()
+            content.animate().alpha(1f).translationX(0f).setDuration(175).start()
+        }
+    }
+
+    private fun startRepair() {
+        if (page != 5) showPage(5)
+        if (!app.video.locksControls && !app.snapshot.active && !app.update.blocksChanges) app.repairYoutube()
+        focusContent()
     }
     private fun buildHome() {
         val body = vertical()
-        val compact = resources.configuration.screenWidthDp < 850
-        val inset = dp(if (compact) 18 else 24)
-        val cover = LinearLayout(this).apply {
+        val compact = resources.configuration.screenWidthDp < 850 || resources.configuration.screenHeightDp < 445
+        val inset = dp(if (compact) 18 else 26)
+        val cover = FrameLayout(this).apply {
             background = HomeCover(this@MainActivity)
-            minimumHeight = dp((resources.configuration.screenHeightDp * .41f).toInt().coerceIn(186, 258))
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(inset, dp(18), inset, dp(18))
+            minimumHeight = dp((resources.configuration.screenHeightDp * .48f).toInt().coerceIn(190, 310))
+            clipChildren = false
         }
-        val copy = vertical()
-        info = label("", if (compact) 23 else 30, ink, true).apply {
-            letterSpacing = -.02f
+        cover.addView(HeroGlow(this), FrameLayout.LayoutParams(-1,-1))
+        val copy = vertical().apply {
+            setPadding(inset,dp(if (compact) 14 else 22),dp(10),dp(if (compact) 14 else 22))
+        }
+        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        health = View(this)
+        heading.addView(health,LinearLayout.LayoutParams(dp(14),dp(14)).apply { marginEnd = dp(11) })
+        info = label("", if (compact) 23 else 31, ink, true).apply {
+            letterSpacing = -.025f
             maxLines = 2
         }
-        subtitle = label("", if (compact) 14 else 15, muted).apply {
-            setLineSpacing(dp(5).toFloat(), 1f)
+        heading.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+        copy.addView(heading,rowParams().apply { bottomMargin = dp(12) })
+        subtitle = label("", if (compact) 14 else 16, muted).apply {
+            setLineSpacing(dp(6).toFloat(), 1f)
             ellipsize = TextUtils.TruncateAt.END
             maxLines = 3
         }
-        copy.addView(info, rowParams())
-        copy.addView(subtitle, rowParams().apply { bottomMargin = dp(18) })
-        val primary = PocketButton(this, PocketIcon.YOUTUBE, prominent = true).apply {
+        copy.addView(subtitle, rowParams().apply { bottomMargin = dp(if (compact) 16 else 24) })
+        val players = LinearLayout(this).apply { clipChildren=false; isBaselineAligned=false }
+        fun player(key:String, caption:String, onPress:()->Unit) = PocketButton(this,controlIcon(key)).apply {
             id = View.generateViewId()
-            tag = "home_primary"
-            textSize = if (compact) 15f else 17f
-            setOnClickListener {
-                when {
-                    app.update.blocksChanges -> { showPage(7); focusContent() }
-                    app.snapshot.active || app.video.locksControls -> { showPage(2); focusContent() }
-                    !app.connected -> { showPage(5); focusContent(); app.diagnose() }
-                    app.module.service != "running" -> app.control("start")
-                    else -> openVideo(false)
-                }
-            }
-        }
-        controls["home_primary"] = primary
-        copy.addView(primary, LinearLayout.LayoutParams(-2, -2))
-        cover.addView(copy, LinearLayout.LayoutParams(0, -2, if (compact) .66f else .60f))
-        cover.addView(View(this), LinearLayout.LayoutParams(0, 1, if (compact) .34f else .40f))
-        body.addView(cover, rowParams().apply { bottomMargin = dp(16) })
-
-        val shortcuts = LinearLayout(this).apply { isBaselineAligned = false }
-        fun shortcut(key: String, caption: String, accent: Int, action: () -> Unit): PocketButton {
-            val tile = PocketButton(this, controlIcon(key), tileAccent = accent).apply {
-                id = View.generateViewId()
-                text = caption
-                tag = key
-                if (compact) textSize = 14f
-                setOnClickListener { action() }
-            }
-            controls[key] = tile
-            shortcuts.addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply {
-                if (shortcuts.childCount > 0) marginStart = dp(9)
+            tag = key
+            text = caption
+            textSize = if (compact) 14f else 16f
+            maxLines = 2
+            setPadding(dp(44),dp(10),dp(9),dp(10))
+            setOnClickListener { onPress() }
+            controls[key]=this
+            players.addView(this,LinearLayout.LayoutParams(0,-2,1f).apply {
+                if (players.childCount > 0) marginStart = dp(10)
             })
-            return tile
         }
-        body.addView(label("Быстрые действия", 17, ink, true), rowParams())
-        val tiles = listOf(
-            shortcut("home_smarttube", "SmartTube", PocketColors.blue) { openVideo(true) },
-            shortcut("home_test", "Подбор стратегий", mint) { showPage(2); focusContent() },
-            shortcut("home_help", "YouTube не работает", PocketColors.violet) {
-                showPage(5); focusContent(); app.diagnose()
+        val primary = player("home_primary","Открыть YouTube") {
+            when {
+                app.update.blocksChanges -> { showPage(7); focusContent() }
+                app.video.run?.repair == true -> { showPage(5); focusContent() }
+                app.snapshot.active || app.video.locksControls -> { showPage(2); focusContent() }
+                !app.connected -> { showPage(5); focusContent(); app.diagnose() }
+                app.module.service != "running" -> app.control("start")
+                else -> openVideo(false)
             }
-        )
-        body.addView(shortcuts, rowParams().apply { bottomMargin = dp(12) })
-        val update = addControl(body, "home_update", "Доступно обновление обхода") { showPage(7); focusContent() }
-        var lastTile: Button = tiles.first()
-        primary.setOnKeyListener { _, key, event ->
-            if (key != KeyEvent.KEYCODE_DPAD_DOWN) false else {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    if (!lastTile.requestFocus()) tiles.first().requestFocus()
+        }
+        val smart = player("home_smarttube","SmartTube") { openVideo(true) }
+        val width = resources.configuration.screenWidthDp
+        val copyWidth = if (compact) (width-205).coerceIn(280,416) else (width*.46f).toInt().coerceIn(415,550)
+        copy.addView(players,LinearLayout.LayoutParams(-1,-2))
+        cover.addView(copy,FrameLayout.LayoutParams(dp(copyWidth),-2,Gravity.CENTER_VERTICAL or Gravity.START))
+        body.addView(cover,rowParams().apply { bottomMargin=dp(if(compact) 12 else 18) })
+        val shortcuts = LinearLayout(this).apply { clipChildren=false; isBaselineAligned=false }
+        fun shortcut(key:String, caption:String, note:String, icon:PocketIcon, accent:Int, onPress:()->Unit) =
+            ActionCard(this,icon,accent,large=true).apply {
+                id=View.generateViewId(); tag=key; text=caption; detail=note
+                setOnClickListener { onPress() }
+                controls[key]=this
+                shortcuts.addView(this,LinearLayout.LayoutParams(0,-2,1f).apply {
+                    if (shortcuts.childCount>0) marginStart=dp(12)
+                })
+            }
+        val recovery = shortcut("home_help","Исправить YouTube","Проверить сеть, обход и видео",PocketIcon.PULSE,mint) {
+            startRepair()
+        }
+        val test = shortcut("home_test","Видеотест","Проверить стратегии по видео",PocketIcon.PLAY,PocketColors.blue) {
+            showPage(2)
+            val button = controls["video_only"]
+            if (button != null && button.isEnabled && button.isShown) {
+                button.requestFocus()
+                confirmVideoOnly()
+            } else focusContent()
+        }
+        body.addView(shortcuts,rowParams().apply { bottomMargin=dp(12) })
+        val update = addControl(body,"home_update","Доступно обновление обхода") { showPage(7); focusContent() }
+        val rows = listOf(listOf<Button>(primary,smart),listOf(recovery,test),listOf(update))
+        var previousColumn=0
+        rows.forEachIndexed { y, row -> row.forEachIndexed { x, b ->
+            b.setOnKeyListener { _, key, event ->
+                if (key !in listOf(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_UP)) false
+                else {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        if (row.size > 1) previousColumn = x
+                        val target = when (key) {
+                            KeyEvent.KEYCODE_DPAD_LEFT -> if (x==0) navigationButton() else row[x-1]
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> row.getOrNull(x+1)
+                            KeyEvent.KEYCODE_DPAD_DOWN -> rows.getOrNull(y+1)?.let { it.getOrNull(x) ?: it.first() }
+                            else -> rows.getOrNull(y-1)?.getOrNull(previousColumn) ?: status.takeIf { it.isFocusable }
+                        }
+                        if (target?.isShown == true && target.isEnabled) target.requestFocus()
+                    }
+                    true
                 }
-                true
             }
-        }
-        tiles.forEachIndexed { index, tile ->
-            tile.setOnFocusChangeListener { _, focused -> if (focused) lastTile = tile }
-            tile.setOnKeyListener { _, key, event ->
-                val target = when (key) {
-                    KeyEvent.KEYCODE_DPAD_UP -> primary
-                    KeyEvent.KEYCODE_DPAD_DOWN -> update
-                    KeyEvent.KEYCODE_DPAD_LEFT -> tiles.getOrNull(index - 1)
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> tiles.getOrNull(index + 1)
-                    else -> return@setOnKeyListener false
-                }
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    if (target == null && key == KeyEvent.KEYCODE_DPAD_LEFT) focusNavigation()
-                    else if (target?.isShown == true && target.isEnabled) target.requestFocus()
-                }
-                true
-            }
-        }
-        update.setOnKeyListener { _, key, event ->
-            if (key != KeyEvent.KEYCODE_DPAD_UP) false else {
-                if (event.action == KeyEvent.ACTION_DOWN) lastTile.requestFocus()
-                true
-            }
-        }
-        scrolling(content, body)
+        } }
+        scrolling(content,body)
     }
     private fun buildHelp() {
         val body = vertical()
-        val hero = hero(body, PocketIcon.HELP)
+        val hero = hero(body, PocketIcon.PULSE)
         info = label("", 23, ink, true); hero.addView(info, rowParams())
         subtitle = label("", 15, muted); hero.addView(subtitle)
+        addControl(body, "repair_stop", "Остановить восстановление") {
+            when {
+                app.checkingRepair -> app.cancelRepairCheck()
+                app.video.run?.phase == "recover" -> { app.video.retryRestore(); if (!app.connected) app.refresh(); requestVideoTick() }
+                app.video.run?.repair == true -> app.video.stop("Восстановление остановлено.", false)
+            }
+        }
+        addControl(body, "smart_repair", "Исправить YouTube") { startRepair() }
         addControl(body, "diagnose", "Проверить подключение и обход") { app.diagnose() }
         addControl(body, "help_home", "Готово — на главную") { backStack.clear(); showPage(0, remember = false); focusContent() }
         addControl(body, "help_repair", "Перезапустить обход") { app.control(if (app.module.service == "running") "restart" else "start", helpAfter = true) }
@@ -563,24 +593,31 @@ class MainActivity : Activity() {
             body.addView(progressCount, rowParams().apply { bottomMargin = dp(12) })
         }
         run {
-            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; isBaselineAligned = false }
             val actionsByKey = if (testPage) listOf("test_youtube" to "Подбор: YouTube", "test_all" to "Все сервисы",
                 "video_only" to "Только видеотест", "cancel" to "Остановить")
             else listOf("open_tests" to "Подбор стратегий", "video_only" to "Только видеотест", "cancel" to "Остановить")
             actionsByKey.forEach { (key, caption) ->
-                val b = button(caption) {
-                    when (key) {
-                        "cancel" -> confirmStop()
-                        "open_tests" -> { showPage(2); controls["test_youtube"]?.requestFocus() }
-                        "video_only" -> confirmVideoOnly()
-                        "test_all" -> confirmTest("all")
-                        else -> confirmTest("youtube")
-                    }
-                }.apply {
+                val (symbol, tint, note) = when (key) {
+                    "test_all" -> Triple(PocketIcon.GLOBE,PocketColors.violet,"Проверка сети")
+                    "video_only" -> Triple(PocketIcon.PLAY,PocketColors.blue,"Без проверки сети")
+                    "cancel" -> Triple(PocketIcon.STOP,PocketColors.warning,"Вернуть настройки")
+                    else -> Triple(PocketIcon.SEARCH,mint,"Сеть и видео")
+                }
+                val b = ActionCard(this,symbol,tint).apply {
+                    id = View.generateViewId()
                     tag = key
-                    minHeight = dp(44)
-                    minimumHeight = dp(44)
-                    if (resources.configuration.screenWidthDp < 850) textSize = 14f
+                    text = caption
+                    detail = note
+                    setOnClickListener {
+                        when (key) {
+                            "cancel" -> confirmStop()
+                            "open_tests" -> { showPage(2); controls["test_youtube"]?.requestFocus() }
+                            "video_only" -> confirmVideoOnly()
+                            "test_all" -> confirmTest("all")
+                            else -> confirmTest("youtube")
+                        }
+                    }
                 }
                 controls[key] = b
                 actionButtons.add(b)
@@ -719,10 +756,11 @@ class MainActivity : Activity() {
         val nextChoice = if (page == 5 && app.helpAlternatives) app.nextStrategy else null
         val vr = app.video.run
         status.text = when {
+            page == 5 && (app.checkingRepair || vr?.repair == true) -> ""
             vr?.phase == "recover" -> vr.message
             vr?.phase == "restore" -> "Возвращаем прежнюю настройку обхода…"
             vr?.phase == "switch" -> "Включаем ${vr.owned}. Затем откроется видеоплеер…"
-            vr?.phase == "commit" -> "Включаем победителя: ${vr.owned}…"
+            vr?.phase == "commit" -> if (vr.repair) "Подтверждаем состояние обхода…" else "Включаем победителя: ${vr.owned}…"
             app.cancelInFlight -> "Отправляем команду остановки…"
             s.active && s.cancelRequested -> s.headline()
             page == 0 && app.busy == "Проверяем состояние обхода…" -> ""
@@ -752,7 +790,10 @@ class MainActivity : Activity() {
                 "check_update" -> !app.checkingUpdates && !app.updateRequested && !u.installing
                 "install_update" -> canControl && r != null && r.versionCode > m.versionCode && r.minAppVersion <= BuildConfig.VERSION_CODE
                 "reboot_update" -> idle && u.pending && !s.active
-                "home_help" -> idle
+                "home_help", "smart_repair" -> idle && !s.active && !app.video.locksControls && !u.blocksChanges && !app.cancelInFlight
+                "repair_stop" -> app.checkingRepair || vr?.phase !in setOf("restore","commit")
+                "home_smarttube", "help_smarttube", "help_youtube" -> !app.video.locksControls
+                "home_test" -> !app.video.locksControls || vr?.repair != true
                 else -> true
             }
         }
@@ -773,10 +814,23 @@ class MainActivity : Activity() {
         if (page == 0) {
             val picking = s.active || app.video.locksControls
             val run = vr?.takeIf { app.video.matches(s, m) }
-            val passed = run?.rows?.firstOrNull { it.name == m.selected && it.passed }
+            val repair = app.video.lastEvent?.takeIf { it.repair && it.catalog == m.catalogId &&
+                it.phase == "done" && it.winner == m.selected && it.network == videoNetwork() }
+            val passed = (repair ?: run)?.rows?.firstOrNull { it.name == m.selected && it.passed }
+            health?.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                val color = when {
+                    picking || !idle || u.blocksChanges -> PocketColors.blue
+                    !app.connected || m.service != "running" -> PocketColors.warning
+                    else -> mint
+                }
+                setColor(color)
+                setStroke(dp(3),Color.argb(95,Color.red(color),Color.green(color),Color.blue(color)))
+            }
             info?.text = when {
                 u.pending -> "Обновление готово"
                 u.installing || app.updateRequested -> "Обновляем обход"
+                vr?.repair == true -> "Восстанавливаем YouTube"
                 picking -> "Идёт подбор"
                 !app.connected && !idle -> "Проверяем обход…"
                 !app.connected -> "Настройка обхода"
@@ -788,12 +842,14 @@ class MainActivity : Activity() {
                 u.pending -> "Перезагрузите приставку, чтобы завершить установку."
                 u.installing || app.updateRequested -> "Дождитесь окончания установки."
                 s.active -> "Проверено стратегий  ${s.completed} из ${s.total}"
+                vr?.repair == true -> "Проверка стратегии  ${vr.queue.getOrNull(vr.rows.size) ?: m.selected}"
                 app.video.locksControls -> "Видеотест  ·  Прошли проверку  ${run?.passCount ?: 0}"
                 !app.connected && !idle -> "Подключаемся к модулю Pocket"
                 !app.connected -> "Проверьте модуль и разрешение Magisk."
                 else -> {
                     val detail = when {
                         m.service == "stopped" -> "Включите обход для просмотра видео"
+                        repair != null && passed != null -> "Видео работает  ·  Старт за ${seconds(passed.startMs)}"
                         app.selectedConfirmed -> "Видео подтверждено  ·  ${formatTime(app.confirmedAt / 1000)}"
                         passed != null -> "Видеотест пройден  ·  Старт за ${seconds(passed.startMs)}"
                         run?.rows?.any { it.name == m.selected } == true -> "Видео не прошло последнюю проверку"
@@ -810,6 +866,7 @@ class MainActivity : Activity() {
             }
             controls["home_primary"]?.text = when {
                 u.blocksChanges -> "К обновлению"
+                vr?.repair == true -> "Восстановление"
                 picking -> "Открыть подбор"
                 !app.connected -> "Настроить обход"
                 m.service != "running" -> "Включить обход"
@@ -822,32 +879,69 @@ class MainActivity : Activity() {
                 m.service != "running" -> PocketIcon.POWER
                 else -> PocketIcon.YOUTUBE
             }
-            controls["home_test"]?.text = when {
-                picking -> "Ход подбора"
-                run?.phase == "paused" && app.video.canResume(s, m, videoNetwork()) -> "Продолжить подбор"
-                else -> "Подбор стратегий"
+            (controls["home_test"] as? ActionCard)?.apply {
+                val resume = run?.phase == "paused" && app.video.canResume(s, m, videoNetwork())
+                text = when { picking && vr?.repair != true -> "Ход подбора"; resume -> "Продолжить"; else -> "Видеотест" }
+                detail = when { picking && vr?.repair != true -> "Посмотреть результаты"; resume -> "Вернуться к видеотесту"; else -> "Проверить стратегии по видео" }
             }
             visible("home_update", !u.blocksChanges && r != null && r.versionCode > m.versionCode && app.connected)
         }
         if (page == 5) {
-            info?.text = if (awaiting) "Удалось посмотреть видео?" else app.help.title
-            subtitle?.text = (if (awaiting) "Выберите результат проверки. Он сохранится отдельно от сетевых баллов." else app.help.detail) +
-                if (app.connected && m.selected.isNotEmpty()) "\nСтратегия: ${m.selected}" else ""
-            controls["diagnose"]?.text = if (app.help.offline) "Проверить ещё раз" else "Проверить подключение и обход"
+            val repair = vr?.takeIf { it.repair && it.inProgress }
+            val working = app.checkingRepair || repair != null
+            val completed = app.help.phase == "restored"
+            val exhausted = app.help.phase == "exhausted"
+            val interrupted = app.help.phase == "inconclusive"
+            val current = repair?.queue?.getOrNull(repair.rows.size) ?: m.selected
+            val ready = !working && (app.help.ready || awaiting) && app.connected && !s.active && !u.blocksChanges
+            heroEmblem?.apply {
+                kind = when {
+                    working -> PocketIcon.PULSE
+                    completed || app.help.phase == "done" -> PocketIcon.CHECK
+                    exhausted || interrupted || app.help.offline -> PocketIcon.INFO
+                    else -> PocketIcon.PULSE
+                }
+                accent = if (working) PocketColors.blue else if (exhausted || interrupted || app.help.offline) PocketColors.gold else mint
+            }
+            info?.text = when {
+                repair?.phase == "recover" -> "Проверьте доступ Magisk"
+                repair?.phase == "restore" -> "Возвращаем настройки"
+                repair?.phase == "commit" -> "Подтверждаем результат"
+                repair?.observeOnly == true -> "Проверяем текущую стратегию"
+                repair != null -> if (repair.original == current && repair.wasOn) "Перезапускаем обход" else "Проверяем стратегию"
+                awaiting -> "Удалось посмотреть видео?"
+                else -> app.help.title
+            }
+            subtitle?.text = when {
+                repair?.phase == "recover" -> repair.message
+                repair != null -> "Стратегия $current  ·  ${minOf(repair.rows.size+1,repair.queue.size)} из ${repair.queue.size}\nОставьте SV Pocket открытым до завершения проверки."
+                awaiting -> "Выберите результат проверки. Он сохранится отдельно от сетевых баллов."
+                else -> app.help.detail + if (!working && !completed && app.connected && m.selected.isNotEmpty())
+                    "\nСтратегия  ${m.selected}" else ""
+            }
+            controls["repair_stop"]?.text = when {
+                repair?.phase == "recover" -> "Повторить возврат настроек"
+                app.checkingRepair -> "Отменить проверку"
+                else -> "Остановить восстановление"
+            }
+            controls["smart_repair"]?.text = if (app.help.offline || interrupted) "Повторить восстановление" else "Исправить YouTube"
+            controls["diagnose"]?.text = "Проверить только подключение и обход"
             controls["help_repair"]?.text = if (m.service == "running") "Перезапустить обход" else "Включить обход"
-            val ready = (app.help.ready || awaiting) && app.connected && !s.active && !u.blocksChanges
-            visible("diagnose", !ready)
-            visible("help_home", app.help.phase == "done" && !awaiting)
+            visible("repair_stop",working)
+            visible("smart_repair", !working && !app.video.locksControls && !s.active && !u.blocksChanges &&
+                !awaiting && !exhausted && !completed && app.help.phase != "done")
+            visible("diagnose", !working && !ready && !s.active && !u.blocksChanges && !app.video.locksControls)
+            visible("help_home", !working && (app.help.phase == "done" || completed) && !awaiting)
             visible("help_repair", ready && !awaiting && app.help.phase == "repair")
-            visible("help_youtube", ready)
-            visible("help_smarttube", ready)
+            visible("help_youtube", ready && !exhausted)
+            visible("help_smarttube", ready && !exhausted)
             visible("video_yes", awaiting && ready)
             visible("video_no", awaiting && ready)
             visible("next_strategy", ready && app.helpAlternatives)
             visible("restore_strategy", ready && app.helpAlternatives && app.canRestore)
-            visible("help_tests", s.active || ready && app.helpAlternatives)
-            visible("help_update", u.blocksChanges)
-            visible("help_setup", !app.connected && !app.help.offline)
+            visible("help_tests", !working && (s.active || app.video.locksControls || ready && (app.helpAlternatives || exhausted)))
+            visible("help_update", !working && u.blocksChanges)
+            visible("help_setup", !working && !app.connected && !app.help.offline)
             controls["next_strategy"]?.text = nextChoice?.let { "Попробовать: $it" } ?: "Других стратегий нет — откройте подбор"
             controls["restore_strategy"]?.text = "Вернуть рабочую: ${app.confirmedName}"
         }
@@ -864,6 +958,7 @@ class MainActivity : Activity() {
                 run?.phase == "done" -> if (m.selected == run.winner) "Видеотест завершён  ·  Выбрана ${run.winner}"
                     else "Видеотест завершён  ·  Лучшая по видео — ${run.winner}"
                 run?.phase in setOf("paused", "stopped", "recover") -> run?.message
+                run?.repair == true -> "Восстановление YouTube"
                 videoBusy -> if (run?.directSession != null) "Видеотест" else "Этап 2 из 2  ·  Проверка видео"
                 s.status == "interrupted" && VideoRank.reusable(s,m) -> "Подбор прерван  ·  Сетевой рейтинг сохранён"
                 s.active && s.profile == "youtube" -> "Этап 1 из 2  ·  " + s.headline()
@@ -875,7 +970,7 @@ class MainActivity : Activity() {
             progress?.apply {
                 visibility = if (s.active || videoBusy) View.VISIBLE else View.GONE
                 isIndeterminate = s.status in setOf("starting", "restoring", "cancelling") || run?.phase in setOf("commit", "restore")
-                max = if (videoBusy) VideoRank.MIN_PASSES else maxOf(1, s.total)
+                max = if (run?.repair == true) 1 else if (videoBusy) VideoRank.MIN_PASSES else maxOf(1, s.total)
                 progress = if (videoBusy) run?.passCount ?: 0 else s.completed
             }
             progressCount?.text = when {
@@ -889,6 +984,7 @@ class MainActivity : Activity() {
             subtitle?.apply {
                 text = when {
                     run?.phase == "done" -> if (page == 1) "По скорости запуска видео  ·  Выбрана ${m.selected}" else ""
+                    run?.repair == true -> "Остановимся на первой стратегии, которая воспроизведёт ролик 20 секунд без пауз."
                     videoBusy && run != null -> if (run.passCount >= VideoRank.MIN_PASSES)
                         "Завершаем группу и сравниваем время запуска."
                         else "Для автовыбора нужны ${VideoRank.MIN_PASSES} стратегий с 20 секундами видео без пауз."
@@ -897,7 +993,7 @@ class MainActivity : Activity() {
                     s.status == "interrupted" && run == null && VideoRank.reusable(s,m) ->
                         "Выберите «Только видеотест», чтобы продолжить без повторной проверки сети."
                     run?.phase == "paused" -> "Условия изменились. При новом запуске ролики проверим с начала."
-                    !app.connected && s.id.isEmpty() -> "Откройте раздел «Помощь» для подключения модуля."
+                    !app.connected && s.id.isEmpty() -> "Откройте раздел «Диагностика» для подключения модуля."
                     !m.compatible && app.connected -> "Для подбора обновите модуль Pocket в настройках."
                     s.id.isEmpty() -> "«Только видеотест» начнёт с текущей стратегии без проверки сети по всему каталогу."
                     !s.matches(m) -> "Результаты из прежнего каталога. Повторите подбор для актуальной оценки."
@@ -1016,14 +1112,22 @@ class MainActivity : Activity() {
             val row = rows[position]
             val active = row.name == selected
             view.isActivated = active
+            val winner = row.name == lastCompleted?.winner
+            view.trophy.visibility = if (winner) View.VISIBLE else View.GONE
+            view.rank.visibility = if (winner) View.GONE else View.VISIBLE
             view.rank.text = (position + 1).toString().padStart(2, '0')
             view.rank.setTextColor(if (active) mint else muted)
+            view.minimumHeight = dp(if (winner) 76 else 60)
+            view.name.textSize = if (winner) 20f else 17f
             view.name.text = SpannableStringBuilder(row.name).apply {
                 val start = length
                 append(row.badge)
+                val badgeEnd = length
                 if (active) append("  ·  ВЫБРАНА")
                 if (length > start) {
                     setSpan(ForegroundColorSpan(if (active) mint else PocketColors.blue), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (winner && badgeEnd > start)
+                        setSpan(ForegroundColorSpan(PocketColors.gold),start,badgeEnd,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     setSpan(RelativeSizeSpan(.78f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
@@ -1048,6 +1152,10 @@ class MainActivity : Activity() {
     }
 
     private inner class ResultCard : LinearLayout(this@MainActivity) {
+        val trophy = ImageView(this@MainActivity).apply {
+            setImageDrawable(PocketIconDrawable(PocketIcon.TROPHY,PocketColors.gold))
+            visibility = View.GONE
+        }
         val rank = label("", 14, muted, true)
         val name = label("", 17, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         val detail = label("", 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
@@ -1059,6 +1167,7 @@ class MainActivity : Activity() {
             background = PocketSurface(resources.displayMetrics.density)
             setPadding(dp(15), dp(10), dp(17), dp(10))
             minimumHeight = dp(63)
+            addView(trophy, LayoutParams(dp(25),dp(25)).apply { marginEnd = dp(12) })
             addView(rank, LayoutParams(dp(37), -2))
             val description = vertical()
             description.addView(name)

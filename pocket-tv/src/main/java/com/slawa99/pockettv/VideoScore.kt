@@ -44,6 +44,26 @@ internal object VideoRank {
         // No trusted ranking. Test the selected strategy first, then the live catalog.
         return (listOf(m.selected) + m.strategies).filter { PocketProtocol.safeName(it) }.distinct()
     }
+    // Recovery is a short health check. It never replaces a five-pass comparison.
+    fun recoveryCandidates(s: TestSnapshot, m: ModuleInfo, confirmed: String,
+        history: List<VideoMark>, previous: String): List<String> {
+        if (s.active || m.catalogId.isBlank() || m.selected !in m.strategyNames ||
+            !PocketProtocol.safeName(m.selected)) return emptyList()
+        val known = listOf(m.selected, confirmed, previous) + winners(history).map { it.name }
+        val rated = if (reusable(s,m)) s.ranked.filter { it.ok > 0 && eligible(it,m) }.map { it.name } else emptyList()
+        return (known + rated).asSequence().filter { it in m.strategyNames && PocketProtocol.safeName(it) }
+            .distinct().take(5).toList()
+    }
+
+    fun recoveryDecision(rows: List<VideoMark>, count: Int): VideoDecision {
+        val working = rows.firstOrNull { it.passed }
+        return when {
+            working != null -> VideoDecision.Apply(working)
+            rows.size >= count -> VideoDecision.KeepOriginal(0)
+            else -> VideoDecision.Continue
+        }
+    }
+
     // Rows follow the saved network ranking. Stable sorting retains that order on a tie.
     fun winners(rows: List<VideoMark>) = rows.filter { it.passed }.distinctBy { it.name }.sortedBy { it.startMs }
 

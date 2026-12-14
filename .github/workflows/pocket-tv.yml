@@ -26,7 +26,17 @@ jobs:
         run: |
           ../gradlew testDebugUnitTest assembleDebugAndroidTest
           grep -h 'SV_BENCH' build/test-results/testDebugUnitTest/TEST-*.xml || true
-  smarttube:
+  devices:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: store
+            api: 30
+            target: google_apis
+          - mode: repair
+            api: 34
+            target: default
     # Google APIs on Android 11 x86_64 includes the ARM translation layer.
     # No Magisk, user data or credentials are provisioned on this emulator.
     runs-on: ubuntu-latest
@@ -49,21 +59,21 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Check D-pad handoff to SmartTube from SV Store
+      - name: Test SmartTube and recovery using remote input
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 30
-          target: google_apis
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
           arch: x86_64
           profile: pixel_2
           ram-size: 2048M
           disable-animations: true
           emulator-options: -no-window -no-snapshot -gpu swiftshader -feature -Vulkan -noaudio -no-boot-anim -camera-back none
-          script: python3 pocket-tv/tests/test_video_tournament.py --store
+          script: python3 pocket-tv/tests/test_video_tournament.py --${{ matrix.mode }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smarttube-store-qa
+          name: sv-${{ matrix.mode }}-qa
           path: |
             pocket-tv/build/reports/native/
             pocket-tv/screenshots/
@@ -117,7 +127,7 @@ jobs:
       - uses: android-actions/setup-android@v4
       - uses: actions/checkout@v4
         with:
-          ref: 9025b6f829b179bf927790678a3d27f78eeb5245
+          ref: d1824e35645287a229fcd2562d1d062413ce74d7
           path: qa-previous
       - name: Compare progress with the previous release
         run: sudo python3 pocket-tv/tests/test_progress_equivalence.py qa-previous/pocket-tv/src/main/assets/pocket_bridge.sh --measure
@@ -168,7 +178,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sv-pocket-1.3.2
+          name: sv-pocket-1.4.0
           path: |
             pocket-tv/build/outputs/apk/debug/*.apk
             pocket-tv/build/reports/

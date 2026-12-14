@@ -304,11 +304,12 @@ class MainActivity : Activity() {
         return text
     }
     private fun scrolling(parent: ViewGroup, inner: View): ScrollView = ScrollView(this).apply {
-        // Keep space for the remote focus zoom without shifting the left edge of the page.
+        // ScrollView clips its child to the child's own bounds. Keep the zoom gutter
+        // inside that child so every side of the remote focus ring stays visible.
         val inset = dp((resources.configuration.screenWidthDp / 95).coerceIn(8, 24))
         isFillViewport = false
         clipToPadding = false
-        setPadding(inset, dp(3), inset, dp(4))
+        inner.setPadding(inset, dp(3), inset, dp(4))
         defaultFocusHighlightEnabled = false
         addView(inner, FrameLayout.LayoutParams(-1, -2))
         parent.addView(this, FrameLayout.LayoutParams(-1, -1).apply {
@@ -746,6 +747,7 @@ class MainActivity : Activity() {
             body.addView(block, rowParams())
         }
         section("Первый запуск", "1. Установите Zapret Pocket в Magisk и перезагрузите приставку.\n2. Разрешите SV Pocket доступ суперпользователя.\n3. В меню «Подбор» выберите YouTube и запустите проверку.\n4. Когда появится результат, откройте YouTube с главной.")
+        section("Если YouTube не работает", "На главной нажмите «Исправить YouTube». Оставьте приложение открытым. Проверим интернет, модуль и воспроизведение. Если понадобится, перезапустим обход и попробуем сохранённые стратегии. Остановимся, когда видео пройдёт 20 секунд без пауз.\n\nЕсли проверочный ролик недоступен, откройте YouTube или SmartTube и проверьте видео вручную. Полный подбор запускается отдельно.")
         section("Как проходит подбор", "Проверка сети может занять несколько часов. Её можно свернуть. Перезагрузка прервёт подбор, а готовые результаты сохранятся. Не запускайте одновременно другой модуль обхода или тестер Pocket.\n\nДля видеотеста оставьте приложение открытым. Ролик должен идти 20 секунд без пауз на ${VideoRank.MIN_PASSES} разных стратегиях. Закончив группу, приложение выберет самый быстрый старт. При равном времени учитывается сетевой рейтинг. Если успешных проверок меньше, сохранится прежний выбор.")
         section("Как читать результаты", "Оценка сети показывает успешные проверки HTTP и TLS. Это отдельный результат от воспроизведения видео. Кнопка OK открывает подробности стратегии, а стрелка вправо возвращает к началу списка. Если сменился провайдер, повторите подбор.")
         section("Модуль и обновления", "Приложение читает каталог установленного модуля Pocket. Команды проверены с версиями 71–74. Обновление доступно в настройках и устанавливается после подтверждения. Для завершения перезагрузите приставку. Автозапуском управляет Magisk.\n\nSV Pocket — независимое приложение для Android TV.")
@@ -861,7 +863,7 @@ class MainActivity : Activity() {
                 else -> {
                     val detail = when {
                         m.service == "stopped" -> "Включите обход для просмотра видео"
-                        repair != null && passed != null -> "Видео работает  ·  Старт за ${seconds(passed.startMs)}"
+                        repair != null && passed != null -> "Видео проверено  ·  Старт за ${seconds(passed.startMs)}"
                         app.selectedConfirmed -> "Видео подтверждено  ·  ${formatTime(app.confirmedAt / 1000)}"
                         passed != null -> "Видеотест пройден  ·  Старт за ${seconds(passed.startMs)}"
                         run?.rows?.any { it.name == m.selected } == true -> "Видео не прошло последнюю проверку"

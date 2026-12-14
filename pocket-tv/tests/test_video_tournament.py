@@ -222,6 +222,12 @@ def repair_case(name, flags='', session=False, off=False):
         until(lambda:any(n.get('text')=='Видео работает' for n in screen()),20,'No confirmation')
         focus('Открыть YouTube и проверить видео',[])
         screenshot('repair-result.png')
+        sh('am','force-stop',PKG)
+        launch()
+        until(lambda:any('Видео проверено' in n.get('text','') and 'B-slow' in n.get('text','') for n in screen()),
+              25,'Fresh process lost the successful recovery on Home')
+        assert record('repair') == result and not record() and data('qa-events').splitlines() == events
+        screenshot('repair-reopened.png')
     if name=='exhaust':
         assert result['p']=='stopped' and result['exhausted'] and len(result['q'])==5
         assert events[-1].startswith('restore-on ') and data('qa-live')==data('qa-selection')=='BASE'

@@ -81,7 +81,9 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     var lastRepair = VideoRun.decode(pref.getString("repair", null))?.takeIf { it.repair }
         private set
     val run get() = lastRepair?.takeIf { it.inProgress } ?: ranking
-    var lastEvent: VideoRun? = null
+    // The full ranking and the quick check coexist. Remember which one ran last,
+    // so reopening Home won't hide a recent repair or override a newer comparison.
+    var lastEvent: VideoRun? = lastRepair?.takeIf { pref.all["last_repair"] == true }
         private set
     val damagedCheckpoint = (ranking == null && pref.contains("run")) || (lastRepair == null && pref.contains("repair"))
     private var pending = false
@@ -108,6 +110,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     }
     private fun store(v: VideoRun, begin: Boolean = false) {
         val edit = pref.edit().putString(if (v.repair) "repair" else "run", v.encode())
+        edit.putBoolean("last_repair", v.repair)
         if (begin) edit.remove("armed")
         check(edit.commit()) { "Не удалось сохранить ход видеотеста" }
         if (v.repair) lastRepair = v else ranking = v

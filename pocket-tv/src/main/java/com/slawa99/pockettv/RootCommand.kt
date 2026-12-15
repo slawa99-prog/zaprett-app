@@ -5,6 +5,15 @@ import java.util.concurrent.TimeUnit
 
 internal class RootCommandFailure(message: String, val diagnostic: String) : IllegalStateException(message)
 
+internal fun videoTimings(output: String): String? {
+    val stamps = output.lineSequence().singleOrNull { it.startsWith("@@VIDEO_TIMES ") }
+        ?.substringAfter(' ')?.split(' ')?.map { it.toDoubleOrNull() ?: return null } ?: return null
+    if (stamps.size != 5 || stamps.any { !it.isFinite() || it < 0 } ||
+        stamps.zipWithNext().any { (x,y) -> y < x || y-x > 300 }) return null
+    val times = stamps.zipWithNext { x,y -> Math.round((y-x)*1000) }
+    return "Подготовка ${times[0]} мс, выбор ${times[1]} мс, запуск и проверка ${times[2]} мс, возврат выбора ${times[3]} мс"
+}
+
 internal fun videoReply(action: String, target: String, output: String): String {
     val expected = when (action) {
         "try" -> setOf("ready", "no_service", "changed")

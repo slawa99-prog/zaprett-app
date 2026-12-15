@@ -184,13 +184,24 @@ class VideoProbeActivity : Activity() {
             w.loadDataWithBaseURL(base,html,"text/html","UTF-8",null)
         }
         if (blocked && clock-blockedAt>120_000) {end("pause","Плеер ждёт нажатия OK. Можно продолжить позже.");return}
-        if (!blocked && clock-meter.began>70_000) {end("timeout","");return}
+        if (!blocked && (polling || clock - meter.began > VideoMeter.LIMIT_MS)) {
+            // A hung JS callback must not bypass the playback deadlines.
+            val outcome = meter.deadline(clock)
+            if (outcome != null) {
+                end(outcome, "Нет ответа от плеера. " + meter.report(clock, -1, false), meter.startup)
+                return
+            }
+        }
         if (polling) return
         polling=true
         w.evaluateJavascript("typeof svRead==='function'?svRead():[false,false,0,-1,0]") { value ->
             polling=false
             if (finished) return@evaluateJavascript
-            val a=try { JSONArray(value) } catch(e:Exception) { return@evaluateJavascript }
+            val a=try { JSONArray(value) } catch(e:Exception) {
+                val outcome = meter.deadline(clock)
+                if (outcome != null) end(outcome, "Не удалось получить позицию видео.", meter.startup)
+                return@evaluateJavascript
+            }
             val err=a.optInt(2);val wait=a.optBoolean(1)
             if (err!=0) {
                 // HTML5 playback failure can be specific to this candidate. Unlike a
@@ -209,11 +220,22 @@ class VideoProbeActivity : Activity() {
                 return@evaluateJavascript
             }
             if (blocked){blocked=false;meter=VideoMeter(clock);stop.requestFocus()}
-            val state=a.optInt(3,-1);val done=meter.sample(clock,state,a.optDouble(4,0.0),a.optInt(5,0))
+            val now = clock
+            val state = a.optInt(3, -1)
+            val ready = a.optBoolean(0)
+            val done = meter.sample(now, state, a.optDouble(4, Double.NaN), a.optInt(5, 0))
             playback.seconds = meter.seconds
-            status.text=when { meter.startup>0->"Воспроизведение  ${meter.seconds} из 20 с"
-                a.optBoolean(0)->"Ждём начала воспроизведения…"; else->"Загружаем плеер YouTube…" }
-            if(done!=null)end(done,if(done=="pass") "" else "Состояние плеера: $state; прошло ${meter.seconds} с видео.",meter.startup)
+            status.text = when {
+                meter.recovering -> "Ждём продолжения видео…\nЗатем отсчитаем 20 с заново."
+                meter.startup > 0 -> "Воспроизведение  ${meter.seconds} из 20 с"
+                state == 3 -> "Буферизация перед стартом…"
+                ready -> "Ждём начала воспроизведения…"
+                else -> "Загружаем плеер YouTube…"
+            }
+            if (done != null) {
+                val detail = if (done == "pass" && meter.resets == 0) "" else meter.report(now, state, ready)
+                end(done, detail, meter.startup)
+            }
         }
     }
     private fun end(code:String,reason:String,start:Long=0) {

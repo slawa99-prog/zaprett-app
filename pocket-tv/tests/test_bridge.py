@@ -107,6 +107,9 @@ class BridgeTest(unittest.TestCase):
             return subprocess.check_output(['/bin/sh', str(BRIDGE), 'video-transition',act,'trial-1',cat,original,goal],
                 env=self.env, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(['@@VIDEO ready'],switch('try').splitlines())
+        timed = self.call('video-transition','try','trial-1',digest,original,other,'ranked','timings').stdout
+        self.assertRegex(timed, r'(?m)^@@VIDEO_TIMES(?: [0-9.]+){5}$')
+        self.assertEqual(['@@VIDEO ready'],[line for line in timed.splitlines() if line.startswith('@@VIDEO ')])
         self.assertEqual(original,(self.mod/'config/current-strategy').read_text().strip())
         self.assertIn('@@VIDEO changed',switch('commit',cat='old'))
         self.assertIn('@@VIDEO restored',switch('restore-off'))

@@ -96,20 +96,87 @@ class VideoScoreTest {
         assertEquals(VideoDecision.KeepOriginal(0),VideoRank.recoveryDecision(marks.take(2),2))
         assertEquals(VideoDecision.Continue,VideoRank.recoveryDecision(marks.take(2),3))
     }
-    @Test fun lateProgressCannotEraseAFreezeOrAnInterruption() {
-        val frozen = VideoMeter(0)
+    @Test fun twoSecondsThenBufferingRequiresAFreshFullTwentySecondsOnTheSameAttempt() {
+        for (start in listOf(1,2)) {
+            val m = VideoMeter(0)
+            for (s in 0..start+1) assertNull(m.sample(s*1000L,1,s.toDouble()))
+            assertEquals(start,m.seconds)
+            val pos = start+1.0
+            val pauseAt = (start+1)*1000L
+            for (i in 1..5) assertNull(m.sample(pauseAt+i*1000L,3,pos,1))
+            assertTrue(m.recovering)
+            assertEquals(0,m.seconds)
+            assertEquals(1,m.resets)
+            for (i in 1..20) assertNull(m.sample(pauseAt+(5+i)*1000L,1,pos+i,1))
+            assertEquals(19,m.seconds)
+            assertFalse(m.recovering)
+            assertEquals("pass",m.sample(pauseAt+26000L,1,pos+21,1))
+            assertEquals(1000L,m.startup)
+            assertEquals(20,m.seconds)
+        }
+    }
+
+    @Test fun hiddenInterruptionsAndCoarseOrMissingSamplesNeverEarnCombinedCredit() {
+        val m=VideoMeter(0)
+        for(i in 0..20) assertNull(m.sample(i*1000L,1,i.toDouble(),2))
+        assertEquals(19,m.seconds)
+        assertNull(m.sample(21000,1,21.0,3))
+        assertEquals(0,m.seconds)
+        assertNull(m.sample(22000,1,22.0,3))
+        assertNull(m.sample(25000,1,25.0,3))
+        assertEquals(0,m.seconds)
+        assertNull(m.sample(26000,1,Double.NaN,3))
+        assertNull(m.sample(27000,1,27.0,3))
+        for (i in 28..47) assertNull(m.sample(i*1000L,1,i.toDouble(),3))
+        assertEquals("pass",m.sample(48000,1,48.0,3))
+        assertEquals(3,m.resets)
+    }
+
+    @Test fun deadlinesRemainBoundedEvenIfPlayerOscillatesOrDeliversLateProgress() {
+        val frozen=VideoMeter(0)
         frozen.sample(0,1,0.0)
         frozen.sample(400,1,0.4)
-        assertEquals("stall", frozen.sample(3000,1,3.0))
-        val interrupted = VideoMeter(0)
-        interrupted.sample(0,1,0.0,2)
-        assertNull(interrupted.sample(400,1,0.4,2))
-        assertEquals("stall", interrupted.sample(800,1,0.8,3))
+        assertNull(frozen.sample(3000,1,0.4))
+        assertTrue(frozen.recovering)
+        assertEquals("stall",frozen.sample(10400,1,10.4))
+        val alternating=VideoMeter(0)
+        for(i in 0..130) assertNull(alternating.sample(i*500L, if(i%4==3) 3 else 1,i*.5))
+        assertEquals("stall",alternating.sample(65500,1,65.5))
         val late = VideoMeter(0)
         late.sample(34950,1,0.0)
         assertEquals("timeout",late.sample(35100,1,0.15))
+        assertEquals("timeout",VideoMeter(0).sample(35001,3,Double.NaN))
         assertFalse(VideoMark("bad","pass",0).passed)
         assertFalse(VideoMark("bad","pass",35001).passed)
+    }
+
+    @Test fun firstGroupOfPlaybackFailuresRetestsWithOneBackupAndDoesNotMixPasses() {
+        val names = (1..300).map { "s$it" }
+        val run = VideoRun("r","cat","s4",true,names,1234)
+        val failures=names.take(5).mapIndexed { i,n -> VideoMark(n, if(i==0||i==3) "stall" else "timeout") }
+        val backup=failures.fold(run) { v,mark -> v.withResult(mark) }
+        assertEquals(1,backup.clip)
+        assertTrue(backup.rows.isEmpty())
+        assertEquals(names,backup.queue)
+        val triedAgain=failures.fold(backup) { v,mark -> v.withResult(mark) }
+        assertEquals(failures,triedAgain.rows)
+        assertEquals(1,triedAgain.clip)
+        val partial=run.copy(rows=failures.take(4)).withResult(VideoMark("s5","pass",1200))
+        assertEquals(0,partial.clip)
+        assertEquals(1,partial.passCount)
+        assertEquals(0,run.copy(repair=true,rows=failures.take(4)).withResult(failures.last()).clip)
+        assertFalse(triedAgain.needsFreshVideo)
+        assertTrue(triedAgain.copy(meterRevision=1).needsFreshVideo)
+        assertFalse(partial.copy(meterRevision=1).needsFreshVideo)
+    }
+
+    @Test fun moduleTimingDiagnosticsAreOptionalAndCannotReplaceTheActualReply() {
+        val line="@@VIDEO_TIMES 150.00 150.08 155.10 161.10 165.20"
+        assertTrue(videoTimings(line)!!.contains("запуск и проверка 6000 мс"))
+        assertNull(videoTimings("@@VIDEO_TIMES 1 4 2 6 8"))
+        assertNull(videoTimings("@@VIDEO_TIMES 1 2 NaN 3 4"))
+        assertNull(videoTimings("@@VIDEO ready"))
+        assertEquals("ready",videoReply("try","A","$line\n@@VIDEO ready"))
     }
 
     @Test fun truncatedOrGoneRootSessionKeepsDataWithoutAutomaticReplay() {
@@ -168,11 +235,15 @@ class VideoScoreTest {
         for (i in 0..41) result=good.sample(i*500L,1,i*.5)
         assertEquals("pass",result);assertEquals(500L,good.startup)
         val frozen=VideoMeter(0);frozen.sample(10,1,0.0);frozen.sample(510,1,.5)
-        assertEquals("stall",frozen.sample(3510,1,.5))
+        assertNull(frozen.sample(3510,1,.5))
+        assertEquals("stall",frozen.sample(10510,1,.5))
         val buffering=VideoMeter(0);buffering.sample(100,1,.1);buffering.sample(600,1,.6)
-        assertEquals("stall",buffering.sample(1100,3,.6))
+        assertNull(buffering.sample(1100,3,.6))
+        assertEquals("stall",buffering.sample(10600,3,.6))
         val jumped=VideoMeter(0);jumped.sample(100,1,.1);jumped.sample(600,1,.6)
-        assertEquals("stall",jumped.sample(1100,1,24.0))
+        assertNull(jumped.sample(1100,1,24.0))
+        assertEquals(0,jumped.seconds)
+        assertEquals("stall",jumped.sample(10600,1,24.0))
         assertEquals("timeout",VideoMeter(0).sample(35001,1,0.0))
     }
 }

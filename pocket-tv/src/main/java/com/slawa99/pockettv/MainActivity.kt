@@ -773,6 +773,7 @@ class MainActivity : Activity() {
             page == 5 && (app.checkingRepair || vr?.repair == true) -> ""
             vr?.phase == "recover" -> vr.message
             vr?.phase == "restore" -> "Возвращаем прежнюю настройку обхода…"
+            vr?.phase == "switch" && vr.clip == 1 && vr.rows.isEmpty() && vr.firstClipError.isEmpty() -> "Проверим первую группу на резервном ролике. Включаем ${vr.owned}…"
             vr?.phase == "switch" -> "Включаем ${vr.owned}. Затем откроется видеоплеер…"
             vr?.phase == "commit" -> if (vr.repair) "Подтверждаем состояние обхода…" else "Включаем победителя: ${vr.owned}…"
             app.cancelInFlight -> "Отправляем команду остановки…"
@@ -1245,11 +1246,12 @@ class MainActivity : Activity() {
         }
         val mode = when {
             resume -> "Готовые результаты видео сохранятся."
+            rated && app.video.run?.needsFreshVideo == true -> "Начнём видеотест с первой стратегии. Повторять проверку сети (${s.completed}/${s.total}) не нужно."
             rated -> "Используем сетевой рейтинг (${s.completed}/${s.total}). Повторная проверка сети не нужна."
             else -> "Начнём с ${m.selected}, затем пройдём по каталогу без предварительной проверки сети."
         }
         AlertDialog.Builder(this).setTitle(title)
-            .setMessage("$mode\n\nОставьте SV Pocket открытым. Когда ${VideoRank.MIN_PASSES} стратегий воспроизведут видео по 20 секунд без пауз, завершим группу и включим самую быструю. Если успешных меньше, сохраним прежний выбор.\n\nИнтернет может прерываться.")
+            .setMessage("$mode\n\nОставьте SV Pocket открытым. При подгрузке отсчёт начнётся заново. Когда ${VideoRank.MIN_PASSES} стратегий воспроизведут видео по 20 секунд без пауз, завершим группу и включим самую быструю. Если успешных меньше, сохраним прежний выбор.\n\nИнтернет может прерываться.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton(if (resume) "Продолжить" else "Запустить") { _, _ -> startSavedVideo(resume, s, m) }.show()
     }

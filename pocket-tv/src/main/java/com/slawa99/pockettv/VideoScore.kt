@@ -1,10 +1,10 @@
 package com.slawa99.pockettv
 
 internal data class VideoMark(val name: String, val status: String, val startMs: Long = 0, val detail: String = "") {
-    val passed get() = status == "pass" && startMs in 1..35_000
+    val passed get() = status == "pass" && startMs in 1..VideoMeter.START_MS
     fun description() = when (status) {
         "pass" -> "Видео: 20 с без остановок · старт за " + java.lang.String.format(java.util.Locale.US, "%.1f", startMs / 1000.0) + " с"
-        "stall" -> "Видео остановилось или буферизовалось"
+        "stall" -> "Видео не прошло 20 секунд подряд"
         "player_error" -> "Плеер не воспроизвёл видео с этой стратегией (ошибка 5)"
         "no_service" -> "Сервис не запустился с этой стратегией"
         else -> "Видео не начало воспроизводиться за отведённое время"
@@ -79,40 +79,97 @@ internal object VideoRank {
     }
 }
 
-// Wall time AND the media playhead must both advance. A first frame, a seek,
-// a buffering state, cached metadata or a frozen PLAYING state is not a pass.
+// Keep the initial startup time for ranking, but qualify only one continuous
+// playback window. The player's first few seconds often trigger a rebuffer.
 internal class VideoMeter(val began: Long) {
+    companion object {
+        const val START_MS = 35_000L
+        const val RECOVERY_MS = 10_000L
+        const val LIMIT_MS = 65_000L
+        private const val GAP_MS = 2_500L
+    }
+
     private var positionAt = -1L
-    private var lastPosition = -1.0
-    private var first = -1L
-    private var moved = -1L
-    private var mediaSeconds = 0.0
+    private var lastPosition = 0.0
+    private var motionAt = -1L
+    private var windowAt = -1L
+    private var windowPosition = 0.0
+    private var lastInterruptions = 0
+    private var lastBreak = ""
     var startup = 0L; private set
-    val seconds: Int get() = mediaSeconds.toInt().coerceIn(0, 20)
-    private var interruptionsAtStart = 0
+    var seconds = 0; private set
+    var best = 0; private set
+    var resets = 0; private set
+    val recovering get() = motionAt >= 0 && windowAt < 0
+
+    private fun resetWindow(why: String) {
+        if (windowAt < 0) return
+        windowAt = -1
+        seconds = 0
+        resets++
+        lastBreak = why
+    }
+
+    fun deadline(now: Long): String? = when {
+        motionAt < 0 && now - began > START_MS -> "timeout"
+        motionAt >= 0 && (now - motionAt >= RECOVERY_MS || now - began > LIMIT_MS) -> "stall"
+        else -> null
+    }
+
     fun sample(now: Long, state: Int, pos: Double, interruptions: Int = 0): String? {
-        // Check these BEFORE a late callback can credit a jump or erase a freeze.
-        if (first < 0 && now - began > 35_000) return "timeout"
-        if (first >= 0 && (now - moved >= 2500 || state != 1 || interruptions != interruptionsAtStart)) return "stall"
-        if (!pos.isFinite() || pos < 0) return null
-        // Some WebViews report the same timestamp on multiple polls, then deliver
-        // a one-second jump. Compare with wall time since the last *change*, not
-        // since the last poll. A real seek still cannot earn playback credit.
-        if (positionAt < 0) { positionAt = now; lastPosition = pos }
-        val dt = now - positionAt
-        val delta = pos - lastPosition
-        if (delta > 0.001 || delta < -0.001) {
-            if (state == 1 && dt > 0 && delta > 0 && delta <= dt / 1000.0 + 0.75) {
-                if (first < 0) { first = now; startup = now - began; interruptionsAtStart = interruptions }
-                else mediaSeconds += delta
-                moved = now
-            } else if (first >= 0 && (delta < -0.25 || delta > dt.coerceAtLeast(0) / 1000.0 + 0.75)) {
-                return "stall"
-            }
-            lastPosition = pos; positionAt = now
+        // Check before accepting a late sample so an expired freeze can't be erased.
+        deadline(now)?.let { return it }
+        val valid = pos.isFinite() && pos >= 0
+        when {
+            state != 1 -> resetWindow(if (state == 3) "буферизация" else "состояние $state")
+            !valid -> resetWindow("нет позиции")
+            interruptions != lastInterruptions -> resetWindow("пауза между замерами")
+            motionAt >= 0 && now - motionAt >= GAP_MS -> resetWindow("позиция не двигалась")
         }
-        if (first >= 0 && now - first >= 20_000 && mediaSeconds >= 20.0) return "pass"
-        if (first < 0 && now - began >= 35_000) return "timeout"
-        return if (now - began >= 65_000) "stall" else null
+        lastInterruptions = interruptions
+        if (!valid) {
+            positionAt = -1
+            return null
+        }
+        // Some TV WebViews report time in whole seconds. Measure the jump
+        // since the last changed reading, not since the last poll.
+        val elapsed = now - positionAt
+        val delta = pos - lastPosition
+        val baseline = positionAt < 0 || state != 1
+        if (!baseline && elapsed > 0) {
+            if (delta < -0.25 || delta > elapsed / 1000.0 + 0.75) {
+                resetWindow("скачок позиции")
+            } else if (delta > 0.001) {
+                if (motionAt < 0) startup = now - began
+                motionAt = now
+                if (windowAt < 0) {
+                    // A resumed clock establishes a new baseline. Never credit
+                    // the buffered interval or add the two fragments together.
+                    windowAt = now
+                    windowPosition = pos
+                }
+                val wall = now - windowAt
+                val media = pos - windowPosition
+                seconds = minOf(wall / 1000.0, media).toInt().coerceIn(0, 20)
+                best = maxOf(best, seconds)
+                if (seconds == 20 && startup in 1..START_MS) return "pass"
+            }
+        }
+        if (baseline || delta > 0.001 || delta < -0.25) {
+            lastPosition = pos
+            positionAt = now
+        }
+        return null
+    }
+
+    fun report(now: Long, state: Int, ready: Boolean): String = buildString {
+        if (motionAt < 0) {
+            append(if (!ready) "Плеер не загрузился" else if (state == 3) "Буферизация до старта" else "Нет движения видео")
+        } else {
+            append("Лучший отрезок $best с, сбросов $resets")
+            if (lastBreak.isNotEmpty()) append(", $lastBreak")
+            if (recovering) append(", ожидание ${(now - motionAt) / 1000} с")
+        }
+        append(". Состояние $state, попытка ${(now - began) / 1000} с.")
     }
 }

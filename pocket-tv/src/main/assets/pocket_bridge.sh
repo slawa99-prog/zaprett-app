@@ -600,6 +600,10 @@ video_select() {
 }
 video_transition() {
     action=$1; session=$2; fingerprint=$3; original=$4; wanted=$5
+    # Read the monotonic boot clock with shell builtins. Timing is optional
+    # and never gates a transition or the EXIT trap restoring the selection.
+    timed=0
+    if [ "${7:-}" = timings ] && [ -r /proc/uptime ] && read -r vt0 vtdummy </proc/uptime; then timed=1; fi
     case "$action" in try|commit|restore-on|restore-off) ;; *) fail 'Неизвестная операция видеотеста.' ;; esac
     require_module; acquire; idle_required
     case "$(version_code "$MOD")" in 71|72|73|74) ;; *) field VIDEO changed; return ;; esac
@@ -633,10 +637,16 @@ video_transition() {
             # Best-effort cleanup on signals, and a checked cleanup on the normal path.
             ( trap 'if [ "$(value "$MOD/config/current-strategy")" = "$wanted" ]; then video_select "$original"; fi' EXIT
               trap 'exit 1' HUP INT TERM
+              if [ "$timed" = 1 ]; then read -r vt1 vtdummy </proc/uptime || timed=0; fi
               video_select "$wanted" || exit 1
+              if [ "$timed" = 1 ]; then read -r vt2 vtdummy </proc/uptime || timed=0; fi
               ok=0
               if video_cli "$run" && [ "$(service_status)" = running ]; then ok=1; fi
+              if [ "$timed" = 1 ]; then read -r vt3 vtdummy </proc/uptime || timed=0; fi
               [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] && video_select "$original" || exit 1
+              if [ "$timed" = 1 ] && read -r vt4 vtdummy </proc/uptime; then
+                  field VIDEO_TIMES "$vt0 $vt1 $vt2 $vt3 $vt4"
+              fi
               if [ "$ok" = 1 ]; then field VIDEO ready; else field VIDEO no_service; fi ) ;;
         commit)
             video_select "$wanted" && video_cli "$run" &&
@@ -664,7 +674,7 @@ case "${1:-}" in
         active && fail 'Сначала завершите подбор стратегий.'
         [ -f "$STAGING/module.prop" ] || fail 'Нет обновления, ожидающего перезагрузки.'
         reboot ;;
-    video-transition) video_transition "$2" "$3" "$4" "$5" "$6" "${7:-ranked}" ;;
+    video-transition) video_transition "$2" "$3" "$4" "$5" "$6" "${7:-ranked}" "${8:-}" ;;
     inspect) inspect ;;
     auto-fast-start) auto_fast_start ;;
     fast-start) require_module; acquire; idle_required; set_fast_start "$2" ;;

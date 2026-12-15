@@ -24,7 +24,7 @@ interface PocketBackend {
     fun reboot(): String = error("Перезагрузка недоступна")
 }
 
-class RootBackend(private val context: Context) : PocketBackend {
+class RootBackend(private val context: Context, private val timings: (String) -> Unit = {}) : PocketBackend {
     private val rootCommand = RootCommand()
     private val fastSource by lazy {
         File(context.filesDir, "fast_network_wait.sh").also { target ->
@@ -59,7 +59,8 @@ class RootBackend(private val context: Context) : PocketBackend {
         require(action in setOf("try", "commit", "restore-on", "restore-off") &&
             (session.matches(Regex("[A-Za-z0-9-]{1,100}")) || direct && session.isEmpty()))
         require(catalog.matches(Regex("[0-9a-f]{64}")) && PocketProtocol.safeName(original) && PocketProtocol.safeName(target))
-        val out = run("video-transition", action, session, catalog, original, target, if (direct) "direct" else "ranked", timeout = 240)
+        val out = run("video-transition", action, session, catalog, original, target, if (direct) "direct" else "ranked", "timings", timeout = 240)
+        videoTimings(out)?.let { timings("$target · $it") }
         return videoReply(action, target, out)
     }
     override fun launch(profile: String) = launchWithId(profile, UUID.randomUUID().toString())

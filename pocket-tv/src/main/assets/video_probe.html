@@ -8,7 +8,12 @@ var sv={ready:false,blocked:false,error:0,state:-1,pos:0,interruptions:0},kick=f
 function askForGesture(){sv.blocked=true;var b=document.getElementById("gesture");b.hidden=false;b.focus();}
 function clearGesture(){sv.blocked=false;document.getElementById("gesture").hidden=true;}
 document.getElementById("gesture").onclick=function(){clearGesture();kick();};
-function svRead(){try{readMedia();}catch(e){}return [sv.ready,sv.blocked,sv.error,sv.state,Number(sv.pos)||0,sv.interruptions];}
+function svRead(){
+  try { readMedia(); }
+  catch(e) { return [sv.ready,sv.blocked,sv.error,-1,-1,sv.interruptions]; }
+  var pos=sv.pos;
+  return [sv.ready,sv.blocked,sv.error,sv.state,typeof pos==="number"&&isFinite(pos)?pos:-1,sv.interruptions];
+}
 var svIndex=__SV_INDEX__,svClip=__SV_CLIP__;
 __SV_PROVIDER__
 </script></body></html>

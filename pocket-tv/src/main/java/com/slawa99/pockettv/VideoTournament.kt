@@ -12,28 +12,45 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     val owned: String = "", val token: String = "", val message: String = "", val winner: String = "", val clip: Int = 0, val firstClipError: String = "",
     // null = automatic (requires a completed network session), "" = no live session
     val directSession: String? = null, val catalogOnly: Boolean = false,
-    val repair: Boolean = false, val observeOnly: Boolean = false, val exhausted: Boolean = false) {
+    val repair: Boolean = false, val observeOnly: Boolean = false, val exhausted: Boolean = false,
+    val meterRevision: Int = 2) {
     val inProgress get() = phase in setOf("ready","switch","playing","commit","restore","recover")
     val passCount by lazy { rows.count { it.passed } }
 
+    // A paused run from the old player may have rejected all of the best
+    // candidates at their first buffer event. Keep the network data for replay.
+    val needsFreshVideo get() = meterRevision < 2 && passCount == 0 &&
+        rows.any { it.status == "stall" || it.status == "timeout" }
+
+    fun withResult(mark: VideoMark): VideoRun {
+        val updated = rows + mark
+        // Only a whole first group with playback failures can trigger this retry.
+        // Never mix successful measurements from two clips in the same ranking.
+        if (!repair && clip == 0 && updated.size == VideoRank.GROUP &&
+            updated.all { it.status == "stall" || it.status == "timeout" }) {
+            return copy(phase="ready", token="", clip=1, rows=emptyList(),
+                message="Пять неудачных попыток. Проверим эту группу на резервном ролике.")
+        }
+        return copy(phase="ready", token="", rows=updated)
+    }
+
     fun diagnosticText() = buildString {
         append("$phase · проверено: ${rows.size}/${queue.size} · воспроизвели видео: $passCount")
+        if (clip == 1) append(if (firstClipError.isEmpty()) " · резервный ролик после пяти неудачных попыток" else " · резервный ролик после отказа плеера")
         if (message.isNotBlank()) append(" · ").append(message)
         if (rows.isNotEmpty()) {
             append("\nРезультаты плеера по порядку проверки:")
             rows.forEachIndexed { i, row ->
                 append("\n").append(i + 1).append(". ").append(row.name).append(" — ")
                 if (row.passed) append("20 с без остановок; время до старта видео: ${row.startMs} мс")
-                else {
-                    append(row.description())
-                    if (row.detail.isNotBlank()) append(" · ").append(row.detail)
-                }
+                else append(row.description())
+                if (row.detail.isNotBlank()) append(" · ").append(row.detail)
             }
         }
     }
 
     fun encode() = JSONObject().put("id", id).put("cat", catalog).put("orig", original).put("on", wasOn)
-        .put("repair", repair).put("observeOnly", observeOnly).put("exhausted", exhausted)
+        .put("meterRevision", meterRevision).put("repair", repair).put("observeOnly", observeOnly).put("exhausted", exhausted)
         .put("direct", directSession).put("catalogOnly", catalogOnly)
         .put("q", JSONArray(queue)).put("net", network).put("p", phase).put("o", owned).put("t", token)
         .put("clip", clip).put("firstClipError", firstClipError).put("msg", message).put("win", winner).put("rows", JSONArray().also { arr -> rows.forEach {
@@ -50,7 +67,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
                     val row = a.getJSONArray(i); VideoMark(row.getString(0),row.getString(1),row.getLong(2),row.optString(3))
                 }, o.getString("p"), o.optString("o"), o.optString("t"), o.optString("msg"), o.optString("win"),o.optInt("clip",0),o.optString("firstClipError"),
                 if (o.has("direct")) o.getString("direct") else null, o.optBoolean("catalogOnly"),
-                o.optBoolean("repair"), o.optBoolean("observeOnly"), o.optBoolean("exhausted"))
+                o.optBoolean("repair"), o.optBoolean("observeOnly"), o.optBoolean("exhausted"), o.optInt("meterRevision",1))
             // A torn checkpoint must never select a strategy or crash startup.
             if (decoded.id.isBlank() || decoded.queue.isEmpty() ||
                 (decoded.repair && (decoded.queue.first() != decoded.original || !decoded.catalogOnly ||
@@ -130,7 +147,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     } == true
     fun canResume(s: TestSnapshot, m: ModuleInfo, network: Long): Boolean {
         val v = run ?: return false
-        return !v.repair && v.phase == "paused" && matches(s,m) && network != 0L && v.network == network &&
+        return !v.repair && v.phase == "paused" && !v.needsFreshVideo && matches(s,m) && network != 0L && v.network == network &&
             m.selected == v.original && m.service in setOf("running","stopped") &&
             v.catalogOnly == !VideoRank.reusable(s,m) && v.queue == VideoRank.manualCandidates(s,m)
     }
@@ -268,7 +285,8 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     }
     private fun record(mark: VideoMark) {
         val v=run ?: return
-        store(v.copy(rows=v.rows + mark,phase="ready",token="")); changed(false)
+        store(v.withResult(mark))
+        changed(false)
         pauseIfHidden()
     }
     private fun pauseIfHidden() {
@@ -295,13 +313,13 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 val detail=if(v.firstClipError.isBlank()) reason else "основной: ${v.firstClipError}; резервный: $reason"
                 stop("YouTube не разрешил воспроизведение контрольного ролика ($detail). Стратегия не оценена.",false)
             }
-            status=="pass" && start in 1..35_000 -> record(VideoMark(if (v.observeOnly) v.original else v.owned,status,start))
+            status=="pass" && start in 1..VideoMeter.START_MS -> record(VideoMark(if (v.observeOnly) v.original else v.owned,status,start,reason.take(180)))
             v.observeOnly && status in setOf("stall","timeout","player_error") -> {
                 // A failed observation permits one restart on the same strategy.
                 store(v.copy(observeOnly=false, phase="ready",token="",message="Перезапускаем обход…"))
                 changed(false); pauseIfHidden()
             }
-            status in setOf("stall","timeout","player_error") -> record(VideoMark(v.owned,status,detail=reason.take(140)))
+            status in setOf("stall","timeout","player_error") -> record(VideoMark(v.owned,status,detail=reason.take(180)))
             else -> stop(reason.ifBlank { "Видеотест остановлен." },status=="pause")
         }
     }

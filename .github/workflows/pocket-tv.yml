@@ -34,6 +34,9 @@ jobs:
           - mode: store
             api: 30
             target: google_apis
+          - mode: buffer
+            api: 34
+            target: default
           - mode: repair
             api: 34
             target: default
@@ -49,6 +52,19 @@ jobs:
           java-version: '21'
           cache: gradle
       - uses: android-actions/setup-android@v4
+      - uses: actions/checkout@v4
+        if: matrix.mode == 'buffer'
+        with:
+          ref: a82fcec468f83466be25a668b5852c70e365448b
+          path: qa-previous
+      - name: Apply the same controlled rebuffer to both QA players
+        if: matrix.mode == 'buffer'
+        run: |
+          for target in pocket-tv qa-previous/pocket-tv; do
+            printf '\n' >> "$target/src/upgradeQa/assets/qa_video_provider.js"
+            cat pocket-tv/tests/qa_buffer.js >> "$target/src/upgradeQa/assets/qa_video_provider.js"
+          done
+          (cd qa-previous/pocket-tv && ../gradlew assembleUpgradeQa)
       - name: Build launcher with simulated module status
         working-directory: pocket-tv
         run: |
@@ -127,7 +143,7 @@ jobs:
       - uses: android-actions/setup-android@v4
       - uses: actions/checkout@v4
         with:
-          ref: d1824e35645287a229fcd2562d1d062413ce74d7
+          ref: a82fcec468f83466be25a668b5852c70e365448b
           path: qa-previous
       - name: Compare progress with the previous release
         run: sudo python3 pocket-tv/tests/test_progress_equivalence.py qa-previous/pocket-tv/src/main/assets/pocket_bridge.sh --measure
@@ -178,7 +194,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sv-pocket-1.4.0
+          name: sv-pocket-1.4.1
           path: |
             pocket-tv/build/outputs/apk/debug/*.apk
             pocket-tv/build/reports/

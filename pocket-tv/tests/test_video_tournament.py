@@ -240,6 +240,40 @@ def repair_case(name, flags='', session=False, off=False):
     if name=='stop':
         assert result['p']=='stopped' and events==['try BASE','restore-off BASE']
         assert data('qa-selection')=='BASE' and data('qa-live')=='off'
+if '--buffer' in sys.argv:
+    previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
+    for version,apk in [('1.4.0',previous),('1.4.1',QA)]:
+        adb('uninstall',PKG,check=False)
+        assert 'Success' in adb('install',apk)
+        priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')
+        launch()
+        until(lambda:any(n.get('text')=='Открыть YouTube' for n in screen()),25,'Home not ready')
+        open_tests()
+        focus('Только видеотест',['DPAD_RIGHT']*3)
+        key('DPAD_CENTER')
+        tap('Запустить')
+        until(lambda:record().get('p')=='playing',30,'Manual playback not started')
+        start=time.monotonic()
+        token=record()['t']
+        if apk==QA:
+            time.sleep(5.2)
+            screenshot('buffer-wait.png')
+            time.sleep(7)
+            r=record()
+            assert r['p']=='playing' and r['t']==token and not r['rows'], r
+            screenshot('buffer-resumed.png')
+        rows=until(lambda:record().get('rows'),65,'No result after buffering')
+        elapsed=time.monotonic()-start
+        row=rows[0]
+        note(f'{version} / local 34 s VP8 clip / 5.2 s buffer at 2.8 s: {row!r}, elapsed from player launch {elapsed:.1f} s')
+        assert row[0]=='BASE' and data('qa-events').splitlines().count('try BASE')==1, data('qa-events')
+        if apk==QA:
+            assert row[1]=='pass' and row[2]>0 and 'сбросов 1' in row[3] and 'буферизация' in row[3], row
+            assert elapsed>=26, elapsed
+        else:
+            assert row[1]=='stall' and 'плеера: 3' in row[3], row
+    sys.exit(0)
+
 if '--repair' in sys.argv:
     repair_case('healthy')
     repair_case('salvage','files/qa-fail-initial',session=True)

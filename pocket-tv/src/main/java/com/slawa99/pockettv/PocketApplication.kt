@@ -27,7 +27,7 @@ open class PocketApplication : Application() {
     private val updateChecker = Executors.newSingleThreadExecutor()
     private lateinit var history: HistoryStore
     private val prefs by lazy { getSharedPreferences("friendly", MODE_PRIVATE) }
-    private val backend by lazy { backendFactory?.invoke(this) ?: RootBackend(this) }
+    private val backend by lazy { backendFactory?.invoke(this) ?: RootBackend(this) { detail -> main.post { appendLog(detail) } } }
     internal val video: VideoTournament by lazy {
         VideoTournament(this,worker,main,{ action, run, target ->
             val began = android.os.SystemClock.elapsedRealtime()

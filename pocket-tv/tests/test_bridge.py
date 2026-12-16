@@ -169,37 +169,37 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual('@@VIDEO changed', self.call('video-transition','try','old',future,'general',target).stdout.strip())
 
     def test_same_choice_restarts_directly_and_stale_receipt_is_not_live(self):
-        # A harmless local sleep process provides a real /proc start time.
-        import shutil
+        # A sleeping Python child provides a real /proc start time.
+        import sys
         (self.mod/'strategy/2alt4.sh').write_text('# stub')
         current=self.mod/'config/current-strategy'
-        current.write_text('2alt4\\n')
+        current.write_text('2alt4\n')
         directory=self.mod/'.service'
         directory.mkdir()
         (self.mod/'zapret').mkdir()
         binary=self.mod/'zapret/nfqws'
-        binary.symlink_to(shutil.which('sleep'))
+        binary.symlink_to(sys.executable)
         cli=self.mod/'system/bin/zapret'
         cli.write_text(FAKE.replace('start|restart) echo running',
             'start|restart) if [ -p /proc/$$/fd/1 ]; then echo DIRECT; fi; echo running'))
-        worker=subprocess.Popen([str(binary),'35'])
+        worker=subprocess.Popen([sys.executable,'-c','import time; time.sleep(35)'])
         try:
             p=worker.pid
             tick=pathlib.Path('/proc/'+str(p)+'/stat').read_text().split(') ')[1].split()[19]
             (directory/'zapret.pid').write_text(str(os.getpid()))
             (directory/'nfqws.pid').write_text(str(p))
             marker=directory/'sv-active'
-            marker.write_text(f'{p}\\n{tick}\\n2alt4\\n')
+            marker.write_text(f'{p}\n{tick}\n2alt4\n')
             self.assertIn('@@SERVICE running', self.call('inspect').stdout)
             self.assertIn('DIRECT',self.call('apply','2alt4').stdout)
             self.assertIn('DIRECT',self.call('reapply','2alt4').stdout)
             self.assertEqual(['restart','restart'],(self.mod/'calls').read_text().splitlines())
             self.assertNotEqual(0,self.call('reapply','general',check=False).returncode)
             self.assertEqual('2alt4',current.read_text().strip())
-            marker.write_text(f'{p}\\n{tick}\\nALT13\\n')
+            marker.write_text(f'{p}\n{tick}\nALT13\n')
             self.assertIn('@@SERVICE degraded', self.call('inspect').stdout)
             self.assertNotEqual(0,self.call('apply','2alt4',check=False).returncode)
-            marker.write_text(f'{p}\\n0\\n2alt4\\n')
+            marker.write_text(f'{p}\n0\n2alt4\n')
             self.assertIn('@@SERVICE degraded', self.call('inspect').stdout)
         finally:
             worker.terminate()

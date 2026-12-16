@@ -56,6 +56,11 @@ class TvNavigationTest {
             assertFalse(resume.canResume(s,m,456L))
             assertFalse(resume.canResume(s,m.copy(selected="s2"),123L))
             assertTrue(resume.canResume(s,m,123L))
+            val legacySuccess = success.copy(meterRevision=2)
+            assertTrue(pref.edit().putString("run",legacySuccess.encode()).commit())
+            val beforeUpgrade=tournament()
+            assertFalse(beforeUpgrade.matches(s,m))
+            assertFalse(beforeUpgrade.canResume(s,m,123L))
             val old = success.copy(phase="paused",winner="",rows=listOf(VideoMark("s1","stall")))
             val legacyJson = org.json.JSONObject(old.encode()).apply { remove("meterRevision") }.toString()
             assertTrue(pref.edit().putString("run",legacyJson).commit())
@@ -67,6 +72,14 @@ class TvNavigationTest {
             assertEquals("r",migration.run!!.directSession)
             resume.armSaved(s,m.copy(service="stopped"),123L)
             assertFalse(resume.run!!.wasOn)
+            assertTrue(pref.edit().putString("run",success.encode()).commit())
+            val manual=tournament()
+            manual.rejectPlayback("s1","catalog")
+            val saved=tournament().run!!
+            assertEquals("stopped",saved.phase)
+            assertTrue(saved.winner.isEmpty())
+            assertEquals(4,saved.passCount)
+            assertEquals("rejected",saved.rows.first().status)
         } finally { pref.edit().clear().commit() }
     }
 
@@ -78,6 +91,9 @@ class TvNavigationTest {
             val manual = run.copy(directSession=id, catalogOnly=id.isEmpty())
             assertEquals(manual,VideoRun.decode(manual.encode()))
         }
+        assertEquals(run.copy(phase="recheck",owned="A",confirmClip=1),
+            VideoRun.decode(run.copy(phase="recheck",owned="A",confirmClip=1).encode()))
+        assertNull(VideoRun.decode(run.copy(phase="recheck",owned="B",confirmClip=1).encode()))
         assertNull(VideoRun.decode("{"))
         assertNull(VideoRun.decode("{}"))
         assertNull(VideoRun.decode(run.copy(queue=listOf("B","A")).encode()))

@@ -1,9 +1,14 @@
 package com.slawa99.pockettv
 
-internal data class VideoMark(val name: String, val status: String, val startMs: Long = 0, val detail: String = "") {
-    val passed get() = status == "pass" && startMs in 1..VideoMeter.START_MS
+internal data class VideoMark(val name: String, val status: String, val startMs: Long = 0, val detail: String = "",
+    val stableMs: Long = startMs, val resets: Int = 0) {
+    val passed get() = status == "pass" && startMs in 1..VideoMeter.START_MS &&
+        stableMs in startMs..(VideoMeter.LIMIT_MS - 20_000) && resets >= 0
     fun description() = when (status) {
-        "pass" -> "Видео: 20 с без остановок · старт за " + java.lang.String.format(java.util.Locale.US, "%.1f", startMs / 1000.0) + " с"
+        "pass" -> "Обложки 2/2 · видео 20 с подряд · устойчивый старт за " + java.lang.String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", stableMs / 1000.0) + " с"
+        "no_cover" -> "Видео запустилось, но обложки не загрузились"
+        "post_failed" -> "Повторная проверка не пройдена"
+        "rejected" -> "Вы отметили сбой в YouTube"
         "stall" -> "Видео не прошло 20 секунд подряд"
         "player_error" -> "Плеер не воспроизвёл видео с этой стратегией (ошибка 5)"
         "no_service" -> "Сервис не запустился с этой стратегией"
@@ -64,8 +69,10 @@ internal object VideoRank {
         }
     }
 
-    // Rows follow the saved network ranking. Stable sorting retains that order on a tie.
-    fun winners(rows: List<VideoMark>) = rows.filter { it.passed }.distinctBy { it.name }.sortedBy { it.startMs }
+    // Prefer a clean start, then the time to the start of the actual
+    // uninterrupted interval. A fast first frame before a stall cannot win.
+    fun winners(rows: List<VideoMark>) = rows.filter { it.passed }.distinctBy { it.name }
+        .sortedWith(compareBy<VideoMark> { it.resets > 0 }.thenBy { it.stableMs }.thenBy { it.resets })
 
     fun decide(rows: List<VideoMark>, count: Int): VideoDecision {
         val exhausted = rows.size >= count
@@ -98,6 +105,7 @@ internal class VideoMeter(val began: Long) {
     private var lastBreak = ""
     var startup = 0L; private set
     var seconds = 0; private set
+    val stableMs get() = if (windowAt >= 0) windowAt - began else 0L
     var best = 0; private set
     var resets = 0; private set
     val recovering get() = motionAt >= 0 && windowAt < 0

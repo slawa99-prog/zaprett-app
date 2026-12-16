@@ -41,14 +41,14 @@ open class PocketApplication : Application() {
                         val observed = backend.readState()
                         val checked = observed.module
                         when {
-                            observed.test.active || observed.test.id != run.directSession || observed.update.blocksChanges ||
+                            observed.test.active || observed.test.id != (run.directSession ?: run.id) || observed.update.blocksChanges ||
                                 checked == null || checked.catalogId != run.catalog || checked.selected != target -> "changed"
                             checked.service != "running" -> "error: Сервис не запущен. Повторите проверку."
                             videoNetwork() != run.network -> "error: Подключение изменилось. Повторите проверку."
                             else -> "committed"
                         }
                     }
-                    run.repair && (action == "try" || action == "commit") && videoNetwork() != run.network ->
+                    (action == "try" || action == "commit") && videoNetwork() != run.network ->
                         "error: Подключение изменилось. Повторите проверку."
                     else -> backend.videoTransition(action,run.directSession ?: run.id,run.catalog,run.original,target,
                         direct = run.directSession != null)
@@ -59,6 +59,8 @@ open class PocketApplication : Application() {
         },{ refreshState ->
             if (refreshState) {
                 val result = video.lastEvent
+                if (result?.phase == "done" && result.wasOn && result.original != result.winner)
+                    rememberSwitch(result.original,result.winner,result.catalog)
                 if (result?.repair == true) {
                     finishRepair(result)
                 } else if (result?.phase == "done" && video.matches(snapshot, module)) {
@@ -91,7 +93,8 @@ open class PocketApplication : Application() {
                 }
             },6000)
         }
-        video.result(token,b.getString("code").orEmpty(),b.getLong("ms"),b.getString("reason").orEmpty())
+        video.result(token,b.getString("code").orEmpty(),b.getLong("ms"),b.getString("reason").orEmpty(),
+            b.getInt("covers",0),b.getLong("stable",0),b.getInt("resets",-1))
     }
     internal val canTickVideo get() = retiringPlayer==null && busy.isEmpty() && !polling && !cancelInFlight && !updateRequested &&
         connected && !snapshot.active && !update.blocksChanges
@@ -134,11 +137,77 @@ open class PocketApplication : Application() {
     val canRestore get() = confirmedName in module.strategyNames && module.catalogId.isNotEmpty() &&
         prefs.getString("working_catalog", "") == module.catalogId
     val selectedConfirmed get() = canRestore && confirmedName == module.selected
+    // Keep the setting from before the first change in a sequence. Trying
+    // five alternatives should not destroy the easy way back to that setting.
+    private fun rememberSwitch(from: String, to: String, catalog: String) {
+        val pinned = prefs.getString("before_switch","").orEmpty().takeIf {
+            it.isNotBlank() && prefs.getString("switch_catalog","") == catalog &&
+                prefs.getString("switch_to","") == from
+        } ?: from
+        prefs.edit().putString("before_switch",pinned).putString("switch_to",to)
+            .putString("switch_catalog",catalog).putBoolean("offer_check",to != pinned)
+            .putBoolean("awaiting_video",false).apply()
+    }
+    val previousStrategy: String? get() = prefs.getString("before_switch",null)?.takeIf {
+        it != module.selected && it in module.strategyNames &&
+            prefs.getString("switch_catalog","") == module.catalogId &&
+            prefs.getString("switch_to","") == module.selected
+    }
+    val offerYoutubeCheck get() = previousStrategy != null && prefs.getBoolean("offer_check",false)
+    fun checkOffered() { prefs.edit().putBoolean("offer_check",false).apply() }
+    // User-requested recovery of the *same* live setting. No catalog scan,
+    // playback tournament, data reset or choice of another strategy.
+    fun reopenYoutubeTv(open: () -> Unit) {
+        if (!changesAllowed) return
+        val selection = module.selected
+        val catalog = module.catalogId
+        if (selection !in module.strategyNames || catalog.isBlank()) return
+        var succeeded = false
+        operation("Перезапускаем $selection и YouTube…",finished={
+            if (succeeded && changesAllowed && error.isEmpty() && module.selected == selection) open()
+            else if (!succeeded) refreshAfterFailure()
+        }) {
+            val result = backend.command("reapply",selection)
+            val state = backend.readState()
+            val m = state.module ?: error("Не удалось прочитать состояние Pocket.")
+            check(!state.test.active && !state.update.blocksChanges && m.service == "running" &&
+                m.selected == selection && m.catalogId == catalog) { "Не удалось подтвердить запуск $selection." }
+            backend.closeYoutubeTv()
+            main.post {
+                module=m; update=state.update; accept(state.test); connected=true
+                notice="Перезапуск завершён · $selection"
+                appendLog(result.takeLast(800) + "\n$notice · YouTube TV")
+                succeeded=true
+            }
+        }
+    }
+
+    private fun refreshAfterFailure() {
+        val message = error
+        worker.execute {
+            val observed = runCatching { backend.readState() }.getOrNull()
+            main.post {
+                if (busy.isEmpty() && error == message && !video.locksControls) {
+                    connected = observed?.module != null
+                    observed?.let { state ->
+                        state.module?.let { module=it }
+                        update=state.update
+                        accept(state.test)
+                    }
+                    notifyChanged()
+                }
+            }
+        }
+    }
     val nextStrategy: String? get() {
         val ranked = if (snapshot.matches(module)) snapshot.ranked.filter { it.fraction > 0 }.map { it.name } else emptyList()
         val verified = video.run?.takeIf { video.matches(snapshot,module) }?.let { VideoRank.winners(it.rows).map { row -> row.name } }.orEmpty()
-        return (verified + ranked + module.strategies).distinct().firstOrNull { it != module.selected && it !in tried && it in module.strategyNames }
+        val rejected = video.run?.takeIf { it.catalog==module.catalogId }?.rows.orEmpty()
+            .filter { it.status in setOf("rejected","post_failed","no_cover") }.mapTo(hashSetOf()) { it.name }
+        return (verified + ranked + module.strategies).distinct().firstOrNull { it != module.selected && it !in tried && it !in rejected && it in module.strategyNames }
     }
+    internal open fun checkCovers(network: android.net.Network, clip: Int, finalCheck: Boolean): String? =
+        CoverProbe.check(network, clip)
     internal open fun videoProviderAsset() = "video_provider.js"
     override fun onCreate() {
         super.onCreate()
@@ -227,6 +296,7 @@ open class PocketApplication : Application() {
     fun control(command: String, argument: String = "", helpAfter: Boolean = false) {
         if (command == "cancel-test") { stopSelection(snapshot.id); return }
         if (!changesAllowed) return
+        val prior = module
         operation(when (command) {
             "apply" -> "Включаем стратегию $argument…"
             "start" -> "Включаем обход…"
@@ -257,6 +327,10 @@ open class PocketApplication : Application() {
                     error = "Не удалось подтвердить выполнение команды. Проверьте состояние обхода в разделе «Диагностика»."
                     appendLog(error)
                     return@post
+                }
+                if (command == "apply" && prior.service == "running" && prior.catalogId == m.catalogId &&
+                    prior.selected != m.selected && prior.selected in m.strategyNames) {
+                    rememberSwitch(prior.selected, m.selected, m.catalogId)
                 }
                 notice = "Обход: ${serviceLabel(m.service)}. Стратегия: ${m.selected}"
                 if (helpAfter) {
@@ -341,12 +415,16 @@ open class PocketApplication : Application() {
         .putString("video_catalog", module.catalogId).apply(); notifyChanged() }
     fun videoWorks() {
         if (!changesAllowed || module.service != "running" || module.selected.isEmpty()) return
-        prefs.edit().putString("working_name", module.selected).putString("working_catalog", module.catalogId)
+        prefs.edit().remove("before_switch").remove("switch_to").remove("switch_catalog").remove("offer_check")
+            .putString("working_name", module.selected).putString("working_catalog", module.catalogId)
             .putLong("working_at", System.currentTimeMillis()).putBoolean("awaiting_video", false).apply()
         tried.clear(); helpAlternatives = false; help = HelpReport("Рабочая стратегия сохранена", "${module.selected}\nВы подтвердили воспроизведение видео. При смене сети проверьте его ещё раз.", true, phase = "done")
         notice = "Сохранена рабочая стратегия: ${module.selected}"; notifyChanged()
     }
     fun videoFailed() {
+        if (!changesAllowed) return
+        video.rejectPlayback(module.selected,module.catalogId)
+        appendLog("Отзыв с приставки · ${module.selected} · обложки или видео не работают")
         helpAlternatives = true
         if (selectedConfirmed) prefs.edit().remove("working_name").remove("working_catalog").apply()
         tried.add(module.selected); prefs.edit().putBoolean("awaiting_video", false).apply()
@@ -369,14 +447,14 @@ open class PocketApplication : Application() {
         if (success) {
             module = module.copy(selected=v.winner,service="running")
             val start = java.lang.String.format(java.util.Locale.forLanguageTag("ru"), "%.1f",
-                v.rows.first { it.name == v.winner }.startMs / 1000.0)
+                v.rows.first { it.name == v.winner }.stableMs / 1000.0)
             val action = when {
                 v.observeOnly -> "Перезапуск не понадобился."
                 v.winner != v.original -> "Включена запасная стратегия ${v.winner}."
                 v.wasOn -> "Помог перезапуск обхода."
                 else -> "Обход включён."
             }
-            help = HelpReport("Видео работает", "$action\n20 секунд без пауз  ·  Старт за $start с", true, phase="restored")
+            help = HelpReport("Видео и обложки проверены", "$action\n20 с подряд  ·  Обложки 2/2  ·  Старт за $start с", true, phase="restored")
         } else {
             help = HelpReport(when {
                 v.exhausted -> "Нужен полный подбор"

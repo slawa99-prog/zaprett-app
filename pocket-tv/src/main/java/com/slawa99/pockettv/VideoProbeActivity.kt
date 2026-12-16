@@ -28,6 +28,8 @@ class VideoProbeActivity : Activity() {
     private var meter = VideoMeter(0)
     private var loaded = false
     private var finished = false
+    private var checkingCovers = false
+    private val finalCheck get() = intent.getBooleanExtra("finalCheck",false)
     private var polling = false
     private var blocked = false
     private var blockedAt = 0L
@@ -64,9 +66,9 @@ class VideoProbeActivity : Activity() {
             contentDescription = getString(R.string.app_name)
         }
         header.addView(logo, LinearLayout.LayoutParams(dp(140), dp(23)))
-        header.addView(label(if (repair) "Восстановление YouTube" else "Видеотест YouTube", if (compact) 16f else 18f).apply { setPadding(dp(18), 0, 0, 0) },
+        header.addView(label(if (finalCheck) "Проверка после включения" else if (repair) "Восстановление YouTube" else "Видеотест YouTube", if (compact) 16f else 18f).apply { setPadding(dp(18), 0, 0, 0) },
             LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(label((if (repair) "" else "Группа $group   ·   ") + "Стратегия $idx из $count", 14f, PocketColors.muted))
+        header.addView(label(if (finalCheck) "Видео и обложки" else (if (repair) "" else "Группа $group   ·   ") + "Стратегия $idx из $count", 14f, PocketColors.muted))
         page.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) })
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val frame = FrameLayout(this).apply {
@@ -89,6 +91,7 @@ class VideoProbeActivity : Activity() {
             panel.addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(after) })
         }
         line(label(when {
+            finalCheck -> "Включённая стратегия"
             observe -> "Проверка без перезапуска"
             repair && idx == 1 -> "После запуска обхода"
             repair -> "Запасная стратегия"
@@ -101,7 +104,9 @@ class VideoProbeActivity : Activity() {
         }, if (compact) 6 else 10)
         playback = PlaybackDial(this)
         panel.addView(playback,LinearLayout.LayoutParams(-1, dp(if (compact) 72 else 106)).apply { bottomMargin=dp(8) })
-        if (!repair) {
+        if (finalCheck) {
+            line(label("При сбое вернём прежнюю настройку", if (compact) 13f else 15f, PocketColors.mint), 8)
+        } else if (!repair) {
             line(label(if (passes >= VideoRank.MIN_PASSES) "Прошли $passes  ·  Завершаем группу"
                 else "Прошли проверку  $passes из ${VideoRank.MIN_PASSES}", if (compact) 13f else 15f, PocketColors.mint), 7)
             val segments = LinearLayout(this)
@@ -123,7 +128,7 @@ class VideoProbeActivity : Activity() {
         } else {
             line(label("Проверяем 20 секунд без пауз",if (compact) 13f else 15f, PocketColors.mint),8)
         }
-        if (intent.getIntExtra("clip", 0) == 1) line(label("Резервный ролик", 13f, PocketColors.muted), 6)
+        if (!finalCheck && intent.getIntExtra("clip", 0) == 1) line(label("Резервный ролик", 13f, PocketColors.muted), 6)
         status = label("Открываем видеоплеер…", if (compact) 13f else 15f)
         line(status, if (compact) 8 else 12)
         stop = PocketButton(this, PocketIcon.STOP).apply {
@@ -163,7 +168,7 @@ class VideoProbeActivity : Activity() {
         main.post(loop)
     }
     private fun pulse() {
-        if (finished) return
+        if (finished || checkingCovers) return
         if (videoNetwork()!=intent.getLongExtra("network",0L)) {
             end("invalid","Подключение изменилось. Запустите подбор для текущей сети.");return
         }
@@ -234,15 +239,50 @@ class VideoProbeActivity : Activity() {
             }
             if (done != null) {
                 val detail = if (done == "pass" && meter.resets == 0) "" else meter.report(now, state, ready)
-                end(done, detail, meter.startup)
+                if (done == "pass") checkThumbnails(detail)
+                else end(done, detail, meter.startup)
             }
         }
     }
+    private fun checkThumbnails(playbackInfo: String) {
+        checkingCovers = true
+        main.removeCallbacks(loop)
+        val network = getSystemService(ConnectivityManager::class.java).activeNetwork
+        val expected = intent.getLongExtra("network",0L)
+        val networkChanged = "Подключение изменилось. Повторите проверку."
+        if (network == null || network.networkHandle != expected) { end("invalid",networkChanged); return }
+        val app = application as PocketApplication
+        val clip = intent.getIntExtra("clip",0).coerceIn(0,1)
+        val confirming = finalCheck
+        // Stop downloading media before testing image delivery. The player
+        // stays visible and Back/Stop still cancel the whole trial.
+        view?.onPause()
+        status.text = "20 с подряд · проверяем обложки YouTube…"
+        fun complete(failure: String?) {
+            if (finished) return
+            when {
+                videoNetwork() != expected -> end("invalid",networkChanged)
+                failure != null -> end("no_cover",failure,meter.startup)
+                else -> end("pass",playbackInfo,meter.startup)
+            }
+        }
+        main.postDelayed({ complete("Тайм-аут загрузки обложек") }, CoverProbe.LIMIT_MS)
+        Thread({
+            val failure = try { app.checkCovers(network,clip,confirming) }
+                catch (e: Exception) { "Не удалось проверить обложки · " + e.javaClass.simpleName }
+            main.post { complete(failure) }
+        }, "sv-cover-check").start()
+    }
+
     private fun end(code:String,reason:String,start:Long=0) {
         if(finished)return
         finished=true;main.removeCallbacks(loop)
         android.util.Log.i("SVVideo","attempt=${intent.getIntExtra("index",0)} result=$code media=${meter.seconds}s startup=${start}ms $reason")
-        val b=Bundle().apply{putBinder("player_process",life);putString("token",ticket);putString("code",code);putString("reason",reason);putLong("ms",start)}
+        val b=Bundle().apply{putBinder("player_process",life);putString("token",ticket);putString("code",code);putString("reason",reason);putLong("ms",start)
+            if (code == "pass" && checkingCovers) {
+                putInt("covers",2);putLong("stable",meter.stableMs);putInt("resets",meter.resets)
+            }
+        }
         @Suppress("DEPRECATION")
         intent.getParcelableExtra<ResultReceiver>("reply")?.send(RESULT_OK,b)
         setResult(RESULT_OK,Intent().putExtras(b));finish()

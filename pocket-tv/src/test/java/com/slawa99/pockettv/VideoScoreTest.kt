@@ -112,6 +112,7 @@ class VideoScoreTest {
             assertFalse(m.recovering)
             assertEquals("pass",m.sample(pauseAt+26000L,1,pos+21,1))
             assertEquals(1000L,m.startup)
+            assertEquals(pauseAt+6000L,m.stableMs)
             assertEquals(20,m.seconds)
         }
     }
@@ -167,7 +168,34 @@ class VideoScoreTest {
         assertEquals(0,run.copy(repair=true,rows=failures.take(4)).withResult(failures.last()).clip)
         assertFalse(triedAgain.needsFreshVideo)
         assertTrue(triedAgain.copy(meterRevision=1).needsFreshVideo)
-        assertFalse(partial.copy(meterRevision=1).needsFreshVideo)
+        assertTrue(partial.copy(meterRevision=1).needsFreshVideo)
+        assertTrue(partial.copy(meterRevision=2).needsFreshVideo)
+        assertFalse(partial.needsFreshVideo)
+    }
+
+    @Test fun failedCoversAndRestartsNeverWinAndCleanPlaybackBeatsAnEarlyStall() {
+        val bad = listOf("no_cover","rejected","post_failed").map { VideoMark(it,it,1200) }
+        val clean = VideoMark("2alt4","pass",8254)
+        val delayed = VideoMark("ALT13","pass",7459,stableMs=28000,resets=3)
+        val earlier = VideoMark("ALT12","pass",8306,stableMs=24400,resets=2)
+        assertEquals(listOf(clean,earlier,delayed),VideoRank.winners(bad+listOf(delayed,earlier,clean)))
+        assertEquals(VideoDecision.KeepOriginal(0),VideoRank.recoveryDecision(bad,bad.size))
+        assertFalse(delayed.copy(stableMs=2000).passed)
+        assertFalse(clean.copy(resets=-1).passed)
+    }
+
+    @Test fun neverAcceptHtmlOrMissingCoverAndUseAlternateImageOnlyForRemovedClips() {
+        var calls = 0
+        val error = CoverProbe.checkPair(1) { if(++calls==2) "HTTP 403" else null }
+        assertTrue(error!!.contains("2/2") && error.contains("403"))
+        assertEquals(2,calls)
+        assertNotNull(CoverProbe.checkPair(0) { throw java.net.SocketTimeoutException() })
+        assertNotNull(CoverProbe.decode("text/html",byteArrayOf(1,2).inputStream(),2L))
+        assertNotNull(CoverProbe.decode("image/jpeg",byteArrayOf(1,2).inputStream(),6L))
+        val log=mutableListOf<String>()
+        assertNull(CoverProbe.checkPair(0) { log+=it; if(log.size==2) "HTTP 404" else null })
+        assertEquals(3,log.size)
+        assertEquals(3,log.distinct().size)
     }
 
     @Test fun moduleTimingDiagnosticsAreOptionalAndCannotReplaceTheActualReply() {

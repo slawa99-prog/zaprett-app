@@ -5,6 +5,22 @@ import java.io.File
 // Only present in upgradeQa. Provide the Magisk boundary for an unattended APK
 // replacement on AOSP. Receiver, job, preferences and process lifecycle are real.
 class UpgradeQaApplication : PocketApplication() {
+    override fun checkCovers(network: android.net.Network, clip: Int, finalCheck: Boolean): String? {
+        if (File(filesDir,"qa-real-player").exists()) return super.checkCovers(network,clip,finalCheck)
+        val invalid = File(filesDir,"qa-no-cover").exists() ||
+            finalCheck && File(filesDir,"qa-final-no-cover").exists()
+        File(filesDir,"qa-covers").appendText("clip=$clip final=$finalCheck invalid=$invalid\n")
+        val bitmap=android.graphics.Bitmap.createBitmap(320,180,android.graphics.Bitmap.Config.ARGB_8888)
+        val jpeg = java.io.ByteArrayOutputStream().also {
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,80,it))
+        }.toByteArray()
+        bitmap.recycle()
+        var i=0
+        return CoverProbe.checkPair(clip) {
+            val payload = if (invalid && ++i==2) jpeg.copyOf(64) else jpeg
+            CoverProbe.decode("image/jpeg",payload.inputStream(),payload.size.toLong())
+        }
+    }
     override fun videoProviderAsset(): String {
         val live = File(filesDir,"qa-live")
         return when {
@@ -43,7 +59,7 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     private val photoNames = listOf("2025_01_06", "2alt2", "2alt3", "2alt4", "2alt5") + (6..300).map { "ALT$it" }
     override fun inspect()= if (photo) ModuleInfo("v74-sv1","running","2alt4",photoNames,true,
         bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on") else ModuleInfo("v74-sv1",if(live.exists() && live.readText()=="off") "stopped" else "running",
-        if(selected.exists()) selected.readText() else "BASE",names+"BASE",true,bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on")
+        if(selected.exists()) selected.readText() else "BASE",names+"BASE"+(if(File(dir,"qa-tv").exists()) listOf("2alt4") else emptyList()),true,bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on")
     override fun poll()=if(photo) TestSnapshot("interrupted-300","interrupted",300,profile="youtube",
         results=photoNames.map { ProbeResult(it,"OK",4,4,4,4,4,4) },catalogId="qa-video")
         else if(!sid.exists()) TestSnapshot() else TestSnapshot(sid.readText(),"completed",names.size,profile="youtube",
@@ -51,7 +67,15 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     override fun launchWithId(profile:String,id:String):String {sid.writeText(id);trace("network");return "@@ID $id"}
     override fun launch(profile:String)=error("use explicit session")
     override fun ensureAutomaticFastStart()=FastStartResult.ALREADY_ON
-    override fun command(command:String,argument:String)=""
+    override fun closeYoutubeTv() { trace("close-youtube") }
+    override fun command(command:String,argument:String): String {
+        if (command=="reapply" || command=="apply") {
+            if(command=="reapply") check(argument==inspect().selected)
+            trace("$command $argument")
+            selected.writeText(argument);live.writeText(argument)
+        }
+        return ""
+    }
     override fun log()=""
     override fun videoTransition(action:String,session:String,catalog:String,original:String,target:String,direct:Boolean):String {
         check(catalog=="qa-video")

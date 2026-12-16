@@ -219,7 +219,7 @@ def repair_case(name, flags='', session=False, off=False):
         assert result['p']=='done' and result['win']=='B-slow' and result['q'][0]=='BASE'
         assert events==['try BASE','try A-network-first','try B-slow','commit B-slow'],events
         assert data('qa-live')==data('qa-selection')=='B-slow'
-        until(lambda:any(n.get('text')=='Видео работает' for n in screen()),20,'No confirmation')
+        until(lambda:any(n.get('text')=='Видео и обложки проверены' for n in screen()),20,'No confirmation')
         focus('Открыть YouTube и проверить видео',[])
         screenshot('repair-result.png')
         sh('am','force-stop',PKG)
@@ -234,15 +234,76 @@ def repair_case(name, flags='', session=False, off=False):
         until(lambda:any(n.get('text')=='Открыть полный подбор стратегий' for n in screen()),15,'No full scan offer')
         focus('Открыть полный подбор стратегий',[])
         screenshot('repair-exhausted.png')
+    if name=='broken-final':
+        assert result['p']=='stopped' and not result['win'] and not result['observeOnly']
+        assert result['rows'][-1][:2]==['B-slow','post_failed'], result
+        assert events[-2:]==['commit B-slow','restore-on B-slow'],events
+        assert data('qa-live')==data('qa-selection')=='BASE'
+        assert 'final=true invalid=true' in data('qa-covers')
+        note('Thumbnail failed only AFTER service restart. Previous setting and service restored.')
     if name=='denied':
         assert result['p']=='stopped' and result['clip']==1 and '150' in result['msg']
         assert not result['rows'] and not events and not result['win']
     if name=='stop':
         assert result['p']=='stopped' and events==['try BASE','restore-off BASE']
         assert data('qa-selection')=='BASE' and data('qa-live')=='off'
+if '--same' in sys.argv:
+    legacy=next(Path('qa-legacy/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
+    adb('uninstall', PKG,check=False)
+    assert 'Success' in adb('install',legacy)
+    priv('sh','-c','mkdir -p files && touch files/qa-video-fixture files/qa-tv files/qa-events && printf 2alt4 > files/qa-selection && printf 2alt4 > files/qa-live')
+    launch()
+    until(lambda:any('2alt4' in n.get('text','') for n in screen()),24,'Missing original 2alt4')
+    assert 'versionCode=19 ' in sh('dumpsys','package',PKG)
+    screenshot('same-1213.png')
+    key('HOME')
+    assert 'Success' in adb('install','-r',QA)
+    assert 'versionCode=25 ' in sh('dumpsys','package',PKG)
+    launch()
+    until(lambda:any('2alt4' in n.get('text','') for n in screen()),24,'Upgrade lost 2alt4')
+    assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
+    screenshot('same-142.png')
+    note('Android package upgrade 1.2.13 -> 1.4.2, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg='com.google.android.youtube.tv'
+        launcher_fixture(Path(tmp),pkg,'LEANBACK_LAUNCHER')
+        key('DPAD_LEFT')
+        focus('Диагностика',['DPAD_DOWN']*3)
+        key('DPAD_CENTER')
+        focus('Перезапустить 2alt4 и YouTube',['DPAD_DOWN']*6)
+        screenshot('same-restart.png')
+        key('DPAD_CENTER')
+        tap('Перезапустить')
+        until(lambda:any(pkg in l for l in sh('dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l),15,'TV launch failed')
+        key('BACK')
+        until(lambda:any('Как работает YouTube на 2alt4' in n.get('text','') for n in screen()),24,'No TV feedback')
+        screenshot('same-feedback.png')
+        tap('Да, сохранить')
+        assert data('qa-selection')==data('qa-live')=='2alt4'
+        assert data('qa-events').splitlines()==['reapply 2alt4','close-youtube'],data('qa-events')
+        assert not record()
+        note('Remote -> same strategy restart -> stub TV client -> feedback. No tournament or network scan.')
+    sys.exit(0)
+
+if '--covers' in sys.argv:
+    priv('touch','files/qa-no-cover')
+    launch()
+    until(lambda:any(n.get('text')=='Открыть YouTube' for n in screen()),25,'Home not ready')
+    open_tests()
+    focus('Только видеотест',['DPAD_RIGHT']*3)
+    key('DPAD_CENTER')
+    tap('Запустить')
+    until(lambda:record().get('rows'),55,'No cover verdict')
+    row=record()['rows'][0]
+    assert row[0:2]==['BASE','no_cover'] and '2/2' in row[3],row
+    assert 'commit ' not in data('qa-events')
+    note('20 s video with truncated second thumbnail did not pass: '+str(row))
+    repair_case('broken-final','files/qa-fail-initial files/qa-final-no-cover',session=True)
+    sys.exit(0)
+
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.4.1',QA)]:
+    for version,apk in [('1.4.0',previous),('1.4.2',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')
@@ -334,10 +395,11 @@ try:
     scroll_below_winner()
 finally:
     priv('rm', '-f', 'files/qa-hold-commit')
-until(lambda:record().get('p') in ('done','stopped','recover','paused'),30,'No terminal state')
+until(lambda:record().get('p') in ('done','stopped','recover','paused'),105,'No terminal state')
 v=record();events=data('qa-events')
 passes=[x for x in v['rows'] if x[1]=='pass']
-best=min(passes,key=lambda x:x[2])[0]
+best=min(passes,key=lambda x:(x[5]>0,x[4],x[5]))[0]
+assert 'final=true invalid=false' in data('qa-covers') and v['confirmClip']==-1, v
 assert v['p']=='done' and v['win']==best and data('qa-selection')==best,(v,events)
 assert [x[0] for x in passes]==['B-slow','C-mid','E','F-late','G-reserve'] and len(v['rows'])==8,(v,events)
 assert events.splitlines()[-2:]==['try H-last','commit '+best],events

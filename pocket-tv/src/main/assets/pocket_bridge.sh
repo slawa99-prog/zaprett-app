@@ -323,6 +323,38 @@ service_status() {
     command -v timeout >/dev/null 2>&1 || { printf 'Не найдена системная команда timeout.\n' >&2; return 1; }
     timeout -s KILL 5 "$SHELL_BIN" "$0" service-state
 }
+# The setting is for the next start. SV editions also publish the strategy
+# actually loaded by the current worker. Only read their receipt, never source
+# a module script when inspecting state. Stock editions have no receipt.
+has_live_receipt() {
+    [ -r "$MOD/.service/sv-active" ] ||
+        { [ -f "$MOD/sv-process.sh" ] && grep -q 'sv_active_record ' "$MOD/zapret/zapret.sh" 2>/dev/null; }
+}
+live_choice() (
+    dir="$MOD/.service"
+    [ -r "$dir/sv-active" ] || exit 1
+    { IFS= read -r p && IFS= read -r when_started && IFS= read -r name; } < "$dir/sv-active" || exit 1
+    case "$p" in ''|*[!0-9]*|0|1) exit 1 ;; esac
+    [ -n "$when_started" ] && [ -n "$name" ] &&
+        [ "$p" = "$(value "$dir/nfqws.pid")" ] || exit 1
+    IFS= read -r proc < "/proc/$p/stat" || exit 1
+    set -f; set -- ${proc##*) }
+    case "$1" in Z|X|x) exit 1 ;; esac
+    [ "$#" -ge 20 ] && [ "$when_started" = "${20}" ] &&
+        [ "$2" = "$(value "$dir/zapret.pid")" ] || exit 1
+    [ "/proc/$p/exe" -ef "$MOD/zapret/nfqws" ] ||
+        [ "/proc/$p/exe" -ef "$MOD/zapret/nfqws2" ] || exit 1
+    [ "$(start_token "$p")" = "$when_started" ] || exit 1
+    printf '%s\n' "$name"
+)
+confirm_live() {
+    [ "$(service_status)" = running ] || return 1
+    has_live_receipt || return 0
+    [ "$(live_choice)" = "$1" ] && return 0
+    # The supervisor may still be publishing its startup receipt.
+    sleep 1
+    [ "$(live_choice)" = "$1" ]
+}
 inspect() {
     phase module
     require_module
@@ -330,6 +362,10 @@ inspect() {
     phase service
     svc="$(service_status)" || fail 'Не удалось прочитать процессы модуля за 5 с. Этап: состояние сервиса. Откройте журнал.'
     case "$svc" in running|degraded|stopped) ;; *) fail 'Не удалось определить состояние процессов модуля.' ;; esac
+    if [ "$svc" = running ] && has_live_receipt; then
+        load_name="$(live_choice)"
+        [ -n "$load_name" ] && [ "$load_name" = "$(value "$MOD/config/current-strategy")" ] || svc=degraded
+    fi
     phase catalog
     field VERSION "$(sed -n 's/^version=//p' "$MOD/module.prop" | tr -d '\r')"
     field VERSION_CODE "$(version_code "$MOD")"
@@ -405,6 +441,9 @@ boot_diagnostics() {
     if command -v getprop >/dev/null 2>&1; then printf 'sys.boot_completed: %s\n' "$(getprop sys.boot_completed)"; fi
     printf 'module version: %s\n' "$(version_code "$MOD")"
     printf 'selected: %s\n' "$(value "$MOD/config/current-strategy")"
+    if has_live_receipt; then
+        printf 'live strategy: %s\n' "$(live_choice || printf 'unconfirmed')"
+    fi
     printf 'fast start: %s\n' "$(fast_start_mode)"
     if [ -r "$MOD/.service/sv-network-wait.log" ]; then
         printf 'last network wait (match boot_id above): '; head -n 1 "$MOD/.service/sv-network-wait.log"
@@ -641,7 +680,7 @@ video_transition() {
               video_select "$wanted" || exit 1
               if [ "$timed" = 1 ]; then read -r vt2 vtdummy </proc/uptime || timed=0; fi
               ok=0
-              if video_cli "$run" && [ "$(service_status)" = running ]; then ok=1; fi
+              if video_cli "$run" && confirm_live "$wanted"; then ok=1; fi
               if [ "$timed" = 1 ]; then read -r vt3 vtdummy </proc/uptime || timed=0; fi
               [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] && video_select "$original" || exit 1
               if [ "$timed" = 1 ] && read -r vt4 vtdummy </proc/uptime; then
@@ -650,18 +689,29 @@ video_transition() {
               if [ "$ok" = 1 ]; then field VIDEO ready; else field VIDEO no_service; fi ) ;;
         commit)
             video_select "$wanted" && video_cli "$run" &&
-                [ "$(service_status)" = running ] && [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] ||
+                confirm_live "$wanted" && [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] ||
                 fail 'Не удалось включить победителя видеотеста.'
             field VIDEO committed ;;
         restore-on|restore-off)
             video_select "$original" || fail 'Не удалось вернуть сохранённую стратегию.'
             if [ "$action" = restore-on ]; then
-                video_cli "$run" && [ "$(service_status)" = running ] || fail 'Не удалось восстановить прежний обход.'
+                video_cli "$run" && confirm_live "$original" || fail 'Не удалось восстановить прежний обход.'
             elif [ "$before" != stopped ]; then
                 video_cli stop && [ "$(service_status)" = stopped ] || fail 'Не удалось вернуть выключенное состояние.'
             fi
             field VIDEO restored ;;
     esac
+}
+# Direct command path used by 1.2.13. In particular, re-applying the
+# already selected name still restarts the live service. Keep the module's
+# normal stdin/stdout/stderr here. The trial protocol is separate.
+apply_direct() {
+    if [ "$(value "$MOD/config/current-strategy")" != "$selected" ]; then
+        printf '%s\n' "$selected" | "$SHELL_BIN" "$CLI" strategy || return 1
+    fi
+    [ "$(value "$MOD/config/current-strategy")" = "$selected" ] || return 1
+    if [ "$before" = stopped ]; then "$SHELL_BIN" "$CLI" start
+    else "$SHELL_BIN" "$CLI" restart; fi
 }
 [ "$(id -u)" = 0 ] || fail 'Нет root-доступа. Разрешите SV Pocket права суперпользователя в Magisk.'
 case "${1:-}" in
@@ -704,16 +754,18 @@ case "${1:-}" in
     start|stop|restart)
         require_module; acquire; idle_required
         "$SHELL_BIN" "$CLI" "$1" ;;
-    apply)
+    apply|reapply)
         require_module; acquire; idle_required
         selected="${2:-}"
         case "$selected" in ''|*/*|.|..) fail 'Некорректное имя стратегии.' ;; esac
         catalog | grep -Fx -- "$selected" >/dev/null || fail 'Стратегия отсутствует в установленном каталоге Pocket.'
         before="$(service_status)" || fail 'Не удалось проверить состояние перед подключением.'
         previous="$(value "$MOD/config/current-strategy")"
-        if [ "$before" = stopped ]; then run=start; else run=restart; fi
-        if video_select "$selected" && video_cli "$run" &&
-            [ "$(service_status)" = running ] && [ "$(value "$MOD/config/current-strategy")" = "$selected" ]; then
+        if [ "$1" = reapply ] && [ "$previous" != "$selected" ]; then
+            fail 'Текущая стратегия изменилась. Обновите состояние.'
+        fi
+        if apply_direct && confirm_live "$selected" &&
+            [ "$(value "$MOD/config/current-strategy")" = "$selected" ]; then
             field APPLIED "$selected"
             exit 0
         fi
@@ -727,7 +779,7 @@ case "${1:-}" in
                 if [ "$(service_status)" = stopped ] || { video_cli stop && [ "$(service_status)" = stopped ]; }; then
                     fail 'Не удалось включить стратегию. Возвращены прежний выбор и выключенное состояние.'
                 fi
-            elif video_cli restart && [ "$(service_status)" = running ]; then
+            elif video_cli restart && confirm_live "$previous"; then
                 fail 'Не удалось включить стратегию. Прежняя стратегия восстановлена.'
             fi
         fi

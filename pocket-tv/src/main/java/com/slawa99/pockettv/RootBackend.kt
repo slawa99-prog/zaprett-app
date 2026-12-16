@@ -21,6 +21,7 @@ interface PocketBackend {
     }
     fun cancelTest(): TestSnapshot { command("cancel-test"); return poll() }
     fun installUpdate(file: File, release: ModuleRelease): String = error("Обновление недоступно")
+    fun closeYoutubeTv() { error("Перезапуск YouTube недоступен") }
     fun reboot(): String = error("Перезагрузка недоступна")
 }
 
@@ -44,11 +45,15 @@ class RootBackend(private val context: Context, private val timings: (String) ->
             output.lineSequence().any { it == "@@FAST_AUTO ${result.wire}" }
         } ?: error("Не удалось подтвердить режим запуска.")
     }
+    // Explicit remote action only. Do not clear YouTube data or other profiles.
+    override fun closeYoutubeTv() {
+        rootCommand.run("/system/bin/am force-stop --user current com.google.android.youtube.tv","youtube-tv",12)
+    }
     override fun inspect(): ModuleInfo = PocketProtocol.module(run("inspect", timeout = 25))
     override fun poll(): TestSnapshot = PocketProtocol.test(run("poll", timeout = 25))
     override fun command(command: String, argument: String): String {
-        require(command in setOf("start", "stop", "restart", "apply", "cancel-test", "fast-start"))
-        if (command == "apply") require(PocketProtocol.safeName(argument))
+        require(command in setOf("start", "stop", "restart", "apply", "reapply", "cancel-test", "fast-start"))
+        if (command == "apply" || command == "reapply") require(PocketProtocol.safeName(argument))
         if (command == "fast-start") {
             require(argument == "on" || argument == "off")
             return run(command, argument, timeout = 25)

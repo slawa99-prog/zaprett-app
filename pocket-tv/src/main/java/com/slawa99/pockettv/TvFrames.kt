@@ -44,6 +44,8 @@ internal sealed class TvFrames(val label: String) {
         private val gap = 500 * ms
         var outputMoving = false
             private set
+        var sampledSecond = false
+            private set
 
         fun newLayer() {
             reset()
@@ -55,6 +57,7 @@ internal sealed class TvFrames(val label: String) {
         // Never loosen the limit for gaps *between* frames or count a replay.
         fun sample(stamps: List<Long>, elapsed: Long, nano: Long, deliveryMs: Long) {
             outputMoving = false
+            sampledSecond = false
             val captured = nano - deliveryMs * ms
             val fresh = stamps.asSequence().filter {
                 it > last && it <= nano && nano - it <= minOf(elapsed, 4100L + deliveryMs) * ms
@@ -69,10 +72,11 @@ internal sealed class TvFrames(val label: String) {
             // visible part has continuous output and fills the entire ring.
             val startOfBatch = fresh.first()
             val continued = moving && startOfBatch - last <= gap
-            val completeRing = fresh.size >= 126 && fresh.last() - startOfBatch >= 1000 * ms
-            outputMoving = (continued || completeRing) && fresh.size >= 3 &&
-                fresh.zipWithNext().all { (a,b) -> b - a <= gap } &&
-                (fresh.size - 1) * 1000L * ms >= 10 * (fresh.last() - startOfBatch)
+            val span = fresh.last() - startOfBatch
+            val dense = fresh.size >= 3 && (fresh.size - 1) * 1000L * ms >= 10 * span &&
+                (1 until fresh.size).all { fresh[it] - fresh[it-1] <= gap }
+            sampledSecond = dense && span >= 1000 * ms
+            outputMoving = dense && (continued || fresh.size >= 126 && sampledSecond)
             for (frame in fresh) {
                 if (moving && frame - last > gap) reset()
                 last = frame

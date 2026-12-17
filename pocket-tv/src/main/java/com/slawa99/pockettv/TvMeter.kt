@@ -109,6 +109,9 @@ internal class TvMeter(val began: Long, val clip: Int) {
         val captured = if (timed) minOf(now,s.capturedMs) else now
         val interval = if (timed && lastCapture >= 0) captured-lastCapture else now-lastPoll
         val limit = if (timed && lastCapture >= 0) 4000L else 2500L
+        // This is the last probe, not just the last PLAYING probe. A run
+        // of BUFFERING samples must still have a measurable duration.
+        lastCapture = if (timed) captured else -1L
         if (interval > maxInterval) maxInterval = interval
         if (interval > limit || interval < 0) {
             sparseReads++
@@ -222,7 +225,6 @@ internal class TvMeter(val began: Long, val clip: Int) {
             return missing(now)
         }
         maxDelivery = maxOf(maxDelivery,delivery)
-        lastCapture = if (timed) captured else -1L
         if (s.frames.isNotEmpty()) received++
         val lag = delivery.coerceAtLeast(0)
         // The frame ages use nanoTime at receipt. Startup and the measured
@@ -254,7 +256,10 @@ internal class TvMeter(val began: Long, val clip: Int) {
         decoder.sample(primary?.decoded ?: -1, captured, elapsed, timed)
         // If a valid presentation clock was available, an advancing decoder
         // or producer alone cannot turn a frozen picture into a pass.
-        if (shown.duration >= 1000) displaySeen = true
+        // Even when every ring rolls over before the next read, one
+        // full second of visible output establishes a presentation clock.
+        // If that clock then stops, a decoder cannot conceal the freeze.
+        if (shown.duration >= 1000 || shown.sampledSecond) displaySeen = true
         if (clocks.dropLast(1).any { it.duration >= 1000 }) outputSeen = true
         val eligible = when {
             displaySeen && timed && shown.outputMoving -> listOf(shown,composer,display,output)

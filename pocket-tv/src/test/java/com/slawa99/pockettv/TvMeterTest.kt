@@ -319,4 +319,28 @@ class TvMeterTest {
             assertEquals(whole,m.seconds==20)
         }
     }
+
+    @Test fun rollingEveryReadStillCannotTurnAFrozenOutputIntoAPass() {
+        for(frozen in listOf(false,true)) {
+            val m=TvMeter(began,0)
+            for(i in 1..13) {
+                val t=3294L*i
+                val output=if (frozen && i>4)3294L*4 else t
+                val frames=(0..126).map { clock(output) - it*1_000_000_000L/60 }
+                m.at(t+900,video(t).copy(frames=frames,capturedMs=began+t,
+                    hardware=TvHardware(composer=t*60/1000,decoded=t*60/1000)))
+            }
+            assertEquals(m.report(),!frozen,m.seconds==20)
+        }
+    }
+
+    @Test fun timedBufferingDoesNotResetItsOwnDeadline() {
+        val m=TvMeter(began,0)
+        m.at(1000,video(1000).copy(capturedMs=began+1000))
+        for(i in 2..12) {
+            val t=i*1000L
+            val loading=video(t).copy(playing=false, buffering=true, frames=emptyList(),capturedMs=began+t)
+            assertEquals(if(i==12)"stall" else null,m.at(t+180,loading))
+        }
+    }
 }

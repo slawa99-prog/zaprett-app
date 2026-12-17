@@ -107,10 +107,11 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     private val command: (String, VideoRun, String) -> String, private val changed: (Boolean) -> Unit,
     private val rejected: (String) -> Unit) {
     private val pref = context.getSharedPreferences("video_tournament", Context.MODE_PRIVATE)
+    private companion object { val processStamp = -System.currentTimeMillis() }
     // If a vendor hides the boot counter, only trust this process lifetime.
     val bootStamp = runCatching {
         android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT)
-    }.getOrNull()?.takeIf { it >= 0 }?.let { it.toLong()+1 } ?: -System.currentTimeMillis()
+    }.getOrNull()?.takeIf { it >= 0 }?.let { it.toLong()+1 } ?: processStamp
     private var ranking = VideoRun.decode(pref.getString("run", null))?.takeUnless { it.repair }
     var lastRepair = VideoRun.decode(pref.getString("repair", null))?.takeIf { it.repair }
         private set

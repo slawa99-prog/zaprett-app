@@ -46,6 +46,11 @@ internal data class TvEvidence(val log: String, val rule: String, val udp: Strin
         }
     }
 
+    private fun logLabel() = when (log) {
+        "read" -> "прочитан"
+        "empty" -> "записей нет"
+        else -> "недоступен"
+    }
     fun advice(outcome: TvOutcome): String = when {
         outcome==TvOutcome.OK -> "Вы подтвердили воспроизведение в приложении YouTube."
         outcome==TvOutcome.SOUND_ONLY || "DECODE" in signals -> "Проверьте вывод изображения. Выберите качество 480p и попробуйте ещё один ролик."
@@ -63,7 +68,7 @@ internal data class TvEvidence(val log: String, val rule: String, val udp: Strin
     fun report(v: TvTrial, outcome: TvOutcome): String = buildString {
         appendLine("YouTube TV ${v.version} · ${v.name} · TCP ${v.mode}")
         appendLine("Ответ пользователя · ${outcome.label}")
-        appendLine("Журнал YouTube · $log · " + signals.entries.joinToString { "${it.key}=${it.value}" }.ifEmpty { "нет распознанных кодов" })
+        appendLine("Журнал YouTube · ${logLabel()} · " + signals.entries.joinToString { "${it.key}=${it.value}" }.ifEmpty { "нет распознанных кодов" })
         if (v.mode=="on") appendLine("Правило TCP · $rule · UDP 443, отклонено с запуска правила (IPv4/IPv6) · $udp")
         val key=groups[v.name]
         if (key!=null) appendLine("Совпадений правила TCP Google в каталоге, включая текущую · ${groups.values.count { it==key }}")

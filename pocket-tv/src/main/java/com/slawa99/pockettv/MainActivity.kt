@@ -453,7 +453,12 @@ class MainActivity : Activity() {
                 })
             }
         val recovery = shortcut("home_help","Исправить YouTube","Проверить сеть, обход и видео",PocketIcon.PULSE,mint) {
-            startRepair()
+            if (app.tvAvailable && app.tvFailedHere) {
+                // A successful embedded clip cannot clear a reported TV failure.
+                showPage(5)
+                val target = controls["tv_options"]?.takeIf { it.isShown } ?: controls["tv_check"]
+                if (target?.takeIf { it.isShown }?.requestFocus()!=true) focusContent()
+            } else startRepair()
         }
         val test = shortcut("home_test","Видеотест","Проверить стратегии по видео",PocketIcon.PLAY,PocketColors.blue) {
             showPage(2)
@@ -950,6 +955,10 @@ class MainActivity : Activity() {
                 m.service != "running" -> PocketIcon.POWER
                 else -> PocketIcon.YOUTUBE
             }
+            (controls["home_help"] as? ActionCard)?.apply {
+                detail = if (app.tvAvailable && app.tvFailedHere) "Открыть проверку YouTube TV"
+                    else "Проверить сеть, обход и видео"
+            }
             (controls["home_test"] as? ActionCard)?.apply {
                 val resume = run?.phase == "paused" && app.video.canResume(s, m, videoNetwork())
                 text = when { picking && vr?.repair != true -> "Ход подбора"; resume -> "Продолжить"; else -> "Видеотест" }
@@ -996,7 +1005,11 @@ class MainActivity : Activity() {
                 app.checkingRepair -> "Отменить проверку"
                 else -> "Остановить восстановление"
             }
-            controls["smart_repair"]?.text = if (app.help.offline || interrupted) "Повторить восстановление" else "Исправить YouTube"
+            controls["smart_repair"]?.text = when {
+                app.tvAvailable && app.tvFailedHere -> "Автопроверка во встроенном плеере"
+                app.help.offline || interrupted -> "Повторить восстановление"
+                else -> "Исправить YouTube"
+            }
             controls["diagnose"]?.text = "Проверить только подключение и обход"
             controls["help_repair"]?.text = if (m.service == "running") "Перезапустить обход" else "Включить обход"
             val trialReady=app.tvAvailable && !working && !app.pendingTv && !awaiting
@@ -1480,8 +1493,13 @@ class MainActivity : Activity() {
     private var tvPromptOpen=false
     private fun askTvTrial() {
         if (tvPromptOpen || !resumed || !hasWindowFocus() || isFinishing || isDestroyed ||
-            app.busy.isNotEmpty() || !app.changesAllowed) return
+            app.busy.isNotEmpty()) return
         val trial=app.trial() ?: return
+        if (!app.trialReady(trial)) {
+            app.closeTrial(trial,null)
+            Toast.makeText(this,"Условия изменились или прошло больше 5 минут. Ответ не засчитан.",Toast.LENGTH_LONG).show()
+            return
+        }
         if (page!=5) showPage(5)
         tvPromptOpen=true
         val options=TvOutcome.entries

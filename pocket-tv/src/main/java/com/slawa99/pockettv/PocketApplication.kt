@@ -426,6 +426,7 @@ open class PocketApplication : Application() {
     private val testedTv = linkedSetOf<String>()
     private fun matchesTrial(v: TvTrial) = v.current(module,videoNetwork(),video.bootStamp,System.currentTimeMillis(),
         android.os.SystemClock.elapsedRealtime(),tvVersion())
+    internal fun trialReady(v: TvTrial) = changesAllowed && tvAvailable && matchesTrial(v)
     internal fun tvChoiceValid() = tvAvailable && choiceFor?.let {
         it.name==module.selected && it.catalog==module.catalogId && it.mode==tvTcp && it.network==videoNetwork()
     } == true
@@ -485,7 +486,7 @@ open class PocketApplication : Application() {
         if (trial()!=v) return
         tvState.edit().remove("started").apply()
         if (outcome==null) { notifyChanged(); return }
-        if (!changesAllowed || !matchesTrial(v)) {
+        if (!trialReady(v)) {
             notice="Условия проверки изменились или прошло больше 5 минут. Ответ не засчитан."
             notifyChanged()
             return
@@ -629,7 +630,7 @@ open class PocketApplication : Application() {
             val verified = active != null && caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) &&
                 (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || probeInternet())
-            if (!verified || active == null) {
+            if (!verified) {
                 main.post { if (checkingRepair) help = HelpReport("Нет доступа к интернету",
                     "Проверьте Wi-Fi или кабель. Настройки обхода не изменялись.", offline=true) }
                 return@operation

@@ -360,13 +360,11 @@ tv_evidence "$since"
             screenshot('same-'+command+'.png')
         priv('sh','-c','[ ! -e files/qa-tv-tcp ]')
         note('Cancel preserved settings. After explicit confirmations both TCP mode changes relaunched the fixture with 2alt4 untouched. '+str(events))
-        def choose_item(label):
-            # AlertDialog's list (rather than the individual TextView) owns focus.
-            import re
-            item=until(lambda:next((n for n in screen() if n.get('text')==label),None),20,'Missing option '+label)
-            x1,y1,x2,y2=map(int,re.findall(r'\d+',item.get('bounds')))
-            sh('input','tap',(x1+x2)//2,(y1+y2)//2)
-            time.sleep(.5)
+        def choose_first(label):
+            # The list owns focus, with row 0 selected on the TV remote.
+            # An XML leaf has false truth value even when its text matched.
+            until(lambda:any(n.get('text')==label for n in screen()),20,'Missing option '+label)
+            key('DPAD_CENTER')
         def tv_return():
             until(lambda:resumed(pkg),18,'TV did not open')
             key('BACK')
@@ -376,7 +374,7 @@ tv_evidence "$since"
         tap('Открыть YouTube TV')
         tv_return()
         screenshot('same-tv-outcome.png')
-        choose_item('Ошибка плеера')
+        choose_first('Ошибка плеера')
         events+=['close-youtube','evidence']
         until(lambda:any(n.get('text')=='Другие варианты для YouTube TV' for n in screen()),22,'Missing alternatives')
         assert data('qa-events').splitlines()==events,data('qa-events')
@@ -384,9 +382,16 @@ tv_evidence "$since"
         assert 'TIMEOUT=2' in priv('cat','shared_prefs/tv_trial.xml')
         screenshot('same-tv-failed.png')
         focus('Другие варианты для YouTube TV',['DPAD_UP']*8+['DPAD_DOWN']*2)
+        key('DPAD_DOWN')
+        focus('Отчёт YouTube TV',[])
+        key('DPAD_CENTER')
+        until(lambda:any('TIMEOUT=2' in n.get('text','') for n in screen()),16,'TV summary missing')
+        screenshot('same-tv-report.png')
+        key('BACK')
+        focus('Другие варианты для YouTube TV',['DPAD_UP']*3)
         key('DPAD_CENTER')
         assert not any(n.get('text') in ('BASE','2alt4') for n in screen())
-        choose_item('B-slow')
+        choose_first('B-slow')
         tap('Включить и проверить')
         tv_return()
         tap('Не проверял')

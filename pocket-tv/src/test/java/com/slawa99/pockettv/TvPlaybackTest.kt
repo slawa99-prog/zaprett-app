@@ -67,6 +67,36 @@ class TvPlaybackTest {
         assertFalse(audio.advice(TvOutcome.ERROR).contains("480p"))
         assertTrue(e.advice(TvOutcome.OK).contains("подтвердили"))
     }
+    @Test fun compareOnlyMatchingTrialsWithinFifteenMinutes() {
+        val next=v.copy(started=v.started+90_000,elapsed=v.elapsed+90_000)
+        assertTrue(next.follows(v))
+        assertFalse(v.follows(next))
+        for (different in listOf(next.copy(name="alt1"), next.copy(catalog="b"), next.copy(mode="off"),
+            next.copy(network=0),next.copy(network=10),next.copy(boot=8),next.copy(version="other"),
+            next.copy(started=next.started+4000),v.copy(started=v.started+900001,elapsed=v.elapsed+900001))) {
+            assertFalse(different.follows(v))
+        }
+    }
+
+    @Test fun shortIsOnlyAReferenceAndNeverCertifiesNormalPlayback() {
+        val working=TvEvidence.parse(wire+"\n@@TV_LOG read\n@@TV_SIGNAL MC_SURFACE 40\n@@TV_SIGNAL OPENED_AVC 1\n@@TV_SIGNAL token 32",m)
+        val restored=TvEvidence.parse(working.referenceWire(),m)
+        assertEquals(working.signals,restored.signals)
+        assertTrue(restored.groups.isEmpty())
+        assertFalse(restored.allowAlternatives(TvOutcome.SHORT))
+        assertFalse(restored.referenceWire().contains("token"))
+        assertTrue(restored.advice(TvOutcome.SHORT).contains("обычный ролик"))
+        val failed=TvEvidence.parse("@@TV_LOG read\n@@TV_SIGNAL MC_SURFACE 39\n@@TV_SIGNAL OPENED_AV1 1\n@@TV_SIGNAL TIMEOUT 1",m)
+        val combined=failed.report(v,TvOutcome.ERROR,"",restored)
+        assertTrue(combined.contains("Рабочий Shorts · прочитан · MC_SURFACE=40, OPENED_AVC=1"))
+        assertTrue(combined.contains("Созданы декодеры · AV1"))
+        assertTrue(combined.contains("Новые коды относительно Shorts · TIMEOUT"))
+        assertFalse(combined.contains("480p"))
+        assertTrue(failed.report(v,TvOutcome.ERROR,"",failed).contains("новых кодов ошибки нет"))
+        val noLog=TvEvidence.parse("",m)
+        assertTrue(noLog.report(v,TvOutcome.ERROR,"",restored).contains("Недостаточно данных"))
+        assertFalse(failed.report(v,TvOutcome.ERROR,"",noLog).contains("новых кодов ошибки нет"))
+    }
     @Test fun reportIsBoundToOneLaunch() {
         fun valid(a:ModuleInfo=m,net:Long=42,boot:Long=7,now:Long=2030000L,up:Long=31000L,ver:String=v.version)=
             v.current(a,net,boot,now,up,ver)

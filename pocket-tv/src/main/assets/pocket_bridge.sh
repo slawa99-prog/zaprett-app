@@ -564,6 +564,15 @@ tv_evidence() (
                 if (s ~ /err_(address_unreachable|network_changed|internet_disconnected)|enetunreach|ehostunreach|noroutetohostexception/) err["ROUTE"]++
                 # MediaCodec also logs unsuccessful probes, fallbacks and
                 # teardown warnings on good playback. Never classify by tag alone.
+                # Creation of a decoder is context, never proof that frames
+                # were displayed. Enumeration of supported formats is excluded.
+                if (s ~ /(ccodec|acodec|mediacodec).*created component/ && s ~ /decoder/ && s !~ /fail|exception/) {
+                    if (s ~ /[._-]av0?1[._-]/) err["OPENED_AV1"]++
+                    if (s ~ /[._-]vp0?9[._-]/) err["OPENED_VP9"]++
+                    if (s ~ /[._-](avc|h264)[._-]/) err["OPENED_AVC"]++
+                    if (s ~ /[._-](aac|mp4a)[._-]/) err["OPENED_AAC"]++
+                    if (s ~ /[._-]opus[._-]/) err["OPENED_OPUS"]++
+                }
                 stage=""
                 if (s ~ /mediacodec.*(try next|trying next|fall(ing)? back)/) err["MC_RETRY"]++
                 else if (s ~ /(decoderinitializationexception|error_code_decoder_init_failed|failed to initialize decoder)/) stage="INIT"

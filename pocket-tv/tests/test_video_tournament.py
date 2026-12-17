@@ -296,6 +296,7 @@ log -p e -t SVReaderFixture 'ERR_CONNECTION_RESET https://sample.googlevideo.com
 log -p w -t MediaCodec 'failed to set dataspace on surface (private-fixture)' || exit 1
 log -p i -t MediaCodec 'Allocating component failed, try next one.' || exit 1
 log -p e -t MediaCodec 'configure failed with err 0x80001000 video/av01' || exit 1
+log -p i -t CCodec 'Created component [c2.android.vp9.decoder]' || exit 1
 sleep 1
 tv_evidence "$since"
 ''')
@@ -305,7 +306,7 @@ tv_evidence "$since"
         sh('rm','-f',remote)
         assert not any('private-fixture' in line for line in aggregates)
         assert '@@TV_LOG read' in aggregates and '@@TV_SIGNAL VIDEO_HOST 1' in aggregates,aggregates
-        for code in ('DECODE 1','MC_CONFIG 1','MC_SURFACE 1','MC_RETRY 1','AV1 1'):
+        for code in ('DECODE 1','MC_CONFIG 1','MC_SURFACE 1','MC_RETRY 1','AV1 1','OPENED_VP9 1'):
             assert '@@TV_SIGNAL '+code in aggregates,aggregates
         assert '@@PROFILE 1 2alt4' in aggregates and '@@PROFILE 1 twin' in aggregates,aggregates
         note('AOSP Android logcat: UID/time-filtered synthetic media host failure detected, raw URL absent. Android awk matched duplicate profiles.')
@@ -374,7 +375,26 @@ tv_evidence "$since"
             until(lambda:resumed(pkg),35,'TV did not open')
             key('BACK')
             until(lambda:any('Как прошла проверка YouTube TV' in n.get('text','') for n in screen()),24,'Missing TV feedback')
+        def user_feedback():
+            return {e.get('name'):e.get('value',e.text) for e in ET.fromstring(priv('cat','shared_prefs/friendly.xml'))
+                if e.get('name','').startswith(('tv_working','tv_failed','before_switch','switch_to'))}
+        before_short=user_feedback()
+        assert before_short.get('tv_working_name')=='2alt4'
+        priv('touch','files/qa-short')
         focus('Проверить YouTube TV',['DPAD_UP']*10)
+        key('DPAD_CENTER')
+        tap('Открыть YouTube TV')
+        tv_return()
+        for _ in range(5):key('DPAD_DOWN')
+        key('DPAD_CENTER')
+        events+=['close-youtube','evidence']
+        until(lambda:any('Shorts работает · сравните' in n.get('text','') for n in screen()),25,'No short reference')
+        assert data('qa-events').splitlines()==events,data('qa-events')
+        assert user_feedback()==before_short,(user_feedback(),before_short)
+        assert 'OPENED_AVC' in priv('cat','shared_prefs/tv_short.xml')
+        screenshot('same-short-reference.png')
+        priv('rm','files/qa-short')
+        focus('Проверить YouTube TV',[])
         key('DPAD_CENTER')
         tap('Открыть YouTube TV')
         tv_return()
@@ -386,6 +406,10 @@ tv_evidence "$since"
         assert data('qa-selection')==data('qa-live')=='2alt4'
         trial=priv('cat','shared_prefs/tv_trial.xml')
         assert 'TIMEOUT=2' in trial and 'MC_OTHER=40' in trial,trial
+        assert 'Рабочий Shorts · прочитан · MC_OTHER=40, OPENED_AVC=1' in trial,trial
+        assert 'Новые коды относительно Shorts · TIMEOUT' in trial,trial
+        assert 'OPENED_AVC' not in priv('cat','shared_prefs/tv_short.xml',check=False)
+        note('Working Short did not certify the regular player. Only the additional timeout is shown as new. Reference consumed.')
         codecs=trial.split('Без сети · ')[1].splitlines()[0].split('Правило')[0]
         for tag in ('AVC','VP9','AAC','OPUS'):
             assert tag+'=OK' in codecs,codecs

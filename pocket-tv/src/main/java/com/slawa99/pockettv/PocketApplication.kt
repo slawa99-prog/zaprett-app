@@ -475,17 +475,19 @@ open class PocketApplication : Application() {
         val network=videoNetwork()
         if (choiceFor?.let { it.network!=network || it.catalog!=module.catalogId || it.mode!=tvTcp || it.version!=tvVersion() }==true) testedTv.clear()
         prefs.edit().putBoolean("awaiting_video",false).apply()
-        tvState.edit().putLong("started",at).putLong("elapsed",elapsed).putLong("net",network)
-            .putLong("boot",video.bootStamp).putString("name",module.selected).putString("catalog",module.catalogId)
-            .putString("mode",tvTcp).putString("version",tvVersion()).apply()
+        tvState.edit().saveTrial(TvTrial(module.selected,module.catalogId,tvTcp,network,video.bootStamp,at,elapsed,tvVersion())).apply()
     }
-    internal fun trial(): TvTrial? {
-        if (!pendingTv) return null
-        return with(tvState) {
-            TvTrial(getString("name","").orEmpty(),getString("catalog","").orEmpty(),getString("mode","").orEmpty(),
-                getLong("net",0L),getLong("boot",0L),getLong("started",0L),getLong("elapsed",0L),getString("version","").orEmpty())
-        }
+    private val shortState by lazy { getSharedPreferences("tv_short",MODE_PRIVATE) }
+    private fun android.content.SharedPreferences.Editor.saveTrial(v: TvTrial) =
+        putLong("started",v.started).putLong("elapsed",v.elapsed).putLong("net",v.network)
+            .putLong("boot",v.boot).putString("name",v.name).putString("catalog",v.catalog)
+            .putString("mode",v.mode).putString("version",v.version)
+    private fun android.content.SharedPreferences.readTrial(): TvTrial? {
+        if (!contains("started")) return null
+        return TvTrial(getString("name","").orEmpty(),getString("catalog","").orEmpty(),getString("mode","").orEmpty(),
+            getLong("net",0L),getLong("boot",0L),getLong("started",0L),getLong("elapsed",0L),getString("version","").orEmpty())
     }
+    internal fun trial(): TvTrial? = tvState.readTrial()
     internal fun closeTrial(v: TvTrial, outcome: TvOutcome?) {
         if (trial()!=v) return
         tvState.edit().remove("started").apply()
@@ -495,13 +497,15 @@ open class PocketApplication : Application() {
             notifyChanged()
             return
         }
-        checkOffered()
+        if (outcome!=TvOutcome.SHORT) checkOffered()
         val checked=module
         val played=outcome==TvOutcome.OK
         operation("Проверяем сообщения YouTube TV…") {
             val evidence=TvEvidence.parse(runCatching { backend.tvEvidence(v.started) }.getOrDefault(""),checked)
             val probe=tvState.getString("probe","").orEmpty()
-            val summary=evidence.report(v,outcome,probe)
+            val reference=if (outcome!=TvOutcome.SHORT && shortState.readTrial()?.let(v::follows)==true)
+                TvEvidence.parse(shortState.getString("counts","").orEmpty(),checked) else null
+            val summary=evidence.report(v,outcome,probe,reference)
             main.post {
                 if (!matchesTrial(v)) {
                     notice="Условия проверки изменились. Ответ не засчитан."
@@ -510,14 +514,23 @@ open class PocketApplication : Application() {
                 val record="SV Pocket ${BuildConfig.VERSION_NAME} · ${module.version}\n$summary"
                 tvState.edit().putString("report",record).apply()
                 appendLog(record)
+                if (outcome==TvOutcome.SHORT) {
+                    // A working Short is only a comparison sample. It cannot
+                    // confirm normal videos or clear a previous failure/rollback.
+                    shortState.edit().clear().saveTrial(v).putString("counts",evidence.referenceWire()).apply()
+                    help=HelpReport("Shorts работает · сравните с обычным роликом",evidence.advice(outcome),true,phase="tv-short")
+                    notice="Сохранили проверку Shorts · "+v.name
+                    return@post
+                }
+                shortState.edit().clear().apply()
                 val oldTests=video.run?.takeIf { it.catalog==v.catalog }?.rows.orEmpty().mapTo(mutableSetOf()) { it.name }
                 if (played) testedTv.clear() else testedTv.add(v.name)
                 choiceFor=v
-                tvChoices=if (evidence.allowAlternatives(outcome))
+                tvChoices=if (evidence.allowAlternatives(outcome,reference))
                     evidence.alternatives(checked,snapshot,testedTv,oldTests) else emptyList()
                 storeFeedback(false,played)
                 helpAlternatives=false
-                help=HelpReport("YouTube TV · ${outcome.label}",evidence.advice(outcome,probe),true,phase=if (played) "done" else "tv-failed")
+                help=HelpReport("YouTube TV · ${outcome.label}",evidence.advice(outcome,probe,reference),true,phase=if (played) "done" else "tv-failed")
                 notice="Проверено в YouTube TV · ${v.name}" + if(v.mode=="on") " · TCP" else ""
             }
         }

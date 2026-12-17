@@ -233,6 +233,10 @@ while [ "$i" -lt 40 ]; do
   echo "$now.014 W MediaCodec: failed to query optional parameter private"
   i=$((i+1))
 done
+echo "$now.015 D CCodec: Created component [c2.android.avc.decoder]"
+echo "$now.015 D CCodec: Created component [c2.android.opus.decoder]"
+echo "$now.015 D MediaCodecList: Found c2.android.av1.decoder"
+echo "$now.015 D CCodec: Created component [c2.android.av1.encoder]"
 if [ "$HARD" = 1 ]; then
   echo "$now.015 E MediaCodec: configure failed with err 0x80001000 video/av01"
   echo "$now.016 E MediaCodec: start failed private audio/opus"
@@ -256,6 +260,9 @@ exit "$EXIT_CODE"
         for key in ('MC_SURFACE','MC_RETRY','MC_RELEASE'):
             self.assertIn('@@TV_SIGNAL '+key+' 1',out.splitlines())
         self.assertIn('@@TV_SIGNAL MC_OTHER 40',out.splitlines())
+        self.assertIn('@@TV_SIGNAL OPENED_AVC 1',out.splitlines())
+        self.assertIn('@@TV_SIGNAL OPENED_OPUS 1',out.splitlines())
+        self.assertNotIn('OPENED_AV1',out)
         explicit=run('tv-evidence',choice=start,EXIT_CODE='0',HARD='1')
         for label in ('DECODE 5','MC_INIT 1','MC_CONFIG 1','MC_START 1','MC_CODEC 2','MC_RESOURCE 2',
                       'MC_AUDIO 2','MC_VIDEO 3','AVC 1','AV1 1','VP9 1','OPUS 1','AAC 1','AUDIO_OUT 1'):

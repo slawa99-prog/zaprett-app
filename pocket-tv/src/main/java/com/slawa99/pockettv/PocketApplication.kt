@@ -10,8 +10,8 @@ import java.net.URL
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
-data class HelpReport(val title: String = "Что случилось с YouTube?", val detail: String =
-    "Если не идёт обычный ролик, сравните его с аккаунтом и без входа. Чтобы проверить сеть и видео, нажмите «Исправить YouTube».", val ready: Boolean = false, val offline: Boolean = false,
+data class HelpReport(val title: String = "Помощь с YouTube", val detail: String =
+    "Если видео не запускается, выберите «Исправить YouTube». Проверим подключение и воспроизведение.", val ready: Boolean = false, val offline: Boolean = false,
     val phase: String = "check")
 
 open class PocketApplication : Application() {
@@ -93,7 +93,8 @@ open class PocketApplication : Application() {
             },6000)
         }
         video.result(token,b.getString("code").orEmpty(),b.getLong("ms"),b.getString("reason").orEmpty(),
-            b.getInt("covers",0),b.getLong("stable",0),b.getInt("resets",-1))
+            b.getInt("covers",0),b.getLong("stable",0),b.getInt("resets",-1),
+            b.getBoolean("nativeTv"),b.getString("tvNote").orEmpty())
     }
     internal val canTickVideo get() = retiringPlayer==null && busy.isEmpty() && !polling && !cancelInFlight && !updateRequested &&
         connected && !snapshot.active && !update.blocksChanges
@@ -231,6 +232,15 @@ open class PocketApplication : Application() {
     internal open fun checkCovers(network: android.net.Network, clip: Int, finalCheck: Boolean): String? =
         CoverProbe.check(network, clip)
     internal open fun videoProviderAsset() = "video_provider.js"
+    // A task ID supplied by Android for our own still-live Activity, never
+    // taken from an Intent, shell output or the external client's metadata.
+    internal open fun returnFromTv(taskId: Int): Boolean {
+        if (taskId <= 0) return false
+        return runCatching {
+            val result = RootCommand().run("am task focus $taskId","tv-return",4)
+            result.contains("Setting focus to task $taskId")
+        }.getOrDefault(false)
+    }
     override fun onCreate() {
         super.onCreate()
         if (Application.getProcessName() == packageName + ":codecprobe") return
@@ -238,6 +248,13 @@ open class PocketApplication : Application() {
             android.webkit.WebView.setDataDirectorySuffix("sv_video_probe")
             return
         }
+        // Earlier builds requested a questionnaire on return. Discard its
+        // pending tickets without altering the selected strategy or rollback.
+        if (prefs.contains("awaiting_video") || prefs.contains("offer_check"))
+            prefs.edit().remove("awaiting_video").remove("offer_check").apply()
+        if (tvState.contains("started")) tvState.edit().remove("started").apply()
+        if (profileState.all.isNotEmpty()) profileState.edit().clear().apply()
+        if (feedbackState.all.isNotEmpty()) feedbackState.edit().clear().apply()
         history = HistoryStore(this); snapshot = history.load(); release = updater.cached()
         if (video.damagedCheckpoint) appendLog("Повреждённые данные видеотеста отброшены. Запустите видеотест ещё раз.")
     }
@@ -687,7 +704,8 @@ open class PocketApplication : Application() {
                 v.wasOn -> "Помог перезапуск обхода."
                 else -> "Обход включён."
             }
-            help = HelpReport("Встроенный тест пройден", "Проверьте ролик в самом YouTube. $action\n20 с подряд  ·  Обложки 2/2  ·  Старт за $start с", true, phase="restored")
+            help = HelpReport(if(v.nativeTv) "Проверка YouTube пройдена" else "Встроенный тест пройден",
+                "$action\n20 с подряд  ·  Обложки 2/2  ·  Старт за $start с", true, phase="restored")
         } else {
             help = HelpReport(when {
                 v.exhausted -> "Нужен полный подбор"
@@ -700,7 +718,6 @@ open class PocketApplication : Application() {
 
     // One foreground request. No selection change until a real player has been observed.
     fun repairYoutube() {
-        if (profileHere || pendingTv || awaitingVideo) return
         if (checkingRepair || busy.isNotEmpty() || updateRequested || update.blocksChanges || cancelInFlight ||
             video.locksControls || snapshot.active || polling) return
         val epoch = stateEpoch
@@ -747,11 +764,10 @@ open class PocketApplication : Application() {
                     update.blocksChanges -> "Сначала завершите обновление модуля."
                     snapshot.active -> "Дождитесь окончания подбора."
                     m == null -> "Проверьте доступ к модулю в Magisk."
-                    profileHere -> "По вашему ответу видео работало с аккаунтом. Проверьте профиль в YouTube."
                     else -> video.startRepair(snapshot, m, active.networkHandle, if (canRestore) confirmedName else "")
                 }
                 if (issue != null) help = HelpReport("Восстановление недоступно", issue)
-                else help = HelpReport("Проверяем видео", "Оставьте SV Pocket открытым.", phase="checking")
+                else help = HelpReport("Проверяем видео", "Ролик откроется автоматически. Дождитесь результата.", phase="checking")
             }
         }
     }
@@ -886,6 +902,6 @@ open class PocketApplication : Application() {
             finally { main.post { busy = ""; if (updateOperation) updateRequested = false; notifyChanged(); finished() } }
         }
     }
-    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nYouTube TV · режим TCP: $tvTcp\nСравнение профилей · ${if (profileHere) "по вашему ответу с аккаунтом работает, без входа — нет" else "нет актуальной отметки"}\nПоследний ручной тест ТВ\n${tvReport.ifBlank { "нет" }}\nСохранённая сессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nРезультат относится к этой загрузке и сети: ${video.run?.currentFor(video.bootStamp,videoNetwork()) == true}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; модуль ${module.fastStart} · ${prefs.getString("fast_start_foreground", "после замены APK фонового запуска нет")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
+    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nYouTube TV · режим TCP: $tvTcp\nВерсия YouTube TV · ${tvVersion()}\nСохранённая сессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nРезультат относится к этой загрузке и сети: ${video.run?.currentFor(video.bootStamp,videoNetwork()) == true}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; модуль ${module.fastStart} · ${prefs.getString("fast_start_foreground", "после замены APK фонового запуска нет")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
     fun serviceLabel(status: String) = when (status) { "running" -> "включён"; "stopped" -> "выключен"; "degraded" -> "нужен перезапуск"; else -> "состояние неизвестно" }
 }

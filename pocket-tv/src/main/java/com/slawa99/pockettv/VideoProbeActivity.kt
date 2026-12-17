@@ -18,7 +18,7 @@ import org.json.JSONArray
 internal fun Context.videoNetwork(): Long =
     getSystemService(ConnectivityManager::class.java).activeNetwork?.networkHandle ?: 0L
 
-/** One visible, disposable player process per candidate. No JS interface or access to root. */
+/** One disposable process. The optional WebView has no bridge to app or system APIs. */
 class VideoProbeActivity : Activity() {
     private val life = Binder()
     private val main = Handler(Looper.getMainLooper())
@@ -35,7 +35,14 @@ class VideoProbeActivity : Activity() {
     private var polling = false
     private var blocked = false
     private var blockedAt = 0L
-    private val createdAt = SystemClock.elapsedRealtime()
+    private var createdAt = SystemClock.elapsedRealtime()
+    private var native: YoutubeTrial? = null
+    private var observed: TvMeter? = null
+    private var playingInTv = false
+    private var tvNote = ""
+    private lateinit var playerTitle: TextView
+    private lateinit var frame: FrameLayout
+    private val elapsedStart get() = observed?.startup ?: meter.startup
     private val loop = object : Runnable {
         override fun run() {
             if (finished || checkingCovers) return
@@ -88,7 +95,8 @@ class VideoProbeActivity : Activity() {
             contentDescription = getString(R.string.app_name)
         }
         header.addView(logo, LinearLayout.LayoutParams(dp(if (compact) 116 else 140), dp(if (compact) 19 else 23)))
-        header.addView(label("Встроенный видеотест", if (compact) 16f else 19f).apply {
+        playerTitle = label("Видеотест YouTube", if (compact) 16f else 19f)
+        header.addView(playerTitle.apply {
             setPadding(dp(18), 0, dp(8), 0)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         },
@@ -110,7 +118,7 @@ class VideoProbeActivity : Activity() {
         page.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(if (compact) 10 else 14) })
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val playerColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val frame = FrameLayout(this).apply {
+        frame = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 setColor(Color.BLACK)
                 cornerRadius = dp(14).toFloat()
@@ -208,6 +216,40 @@ class VideoProbeActivity : Activity() {
         row.addView(panelScroll, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(14) })
         page.addView(row, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(page); stop.requestFocus()
+        if (intent.getBooleanExtra("webOnly",false)) { embedded(); return }
+        val cover = ImageView(this).apply {
+            setImageResource(R.drawable.pocket_glass)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        frame.addView(cover,FrameLayout.LayoutParams(-1,-1))
+        val caption = label("Открываем YouTube…", if (compact) 15f else 18f).apply {
+            setBackgroundColor(Color.argb(196,6,16,31))
+            setPadding(dp(16),dp(10),dp(16),dp(10))
+            gravity = Gravity.CENTER
+        }
+        frame.addView(caption,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        status.text = "Ожидаем запуск ролика…"
+        native = YoutubeTrial(this,intent.getIntExtra("clip",0).coerceIn(0,1),idx,
+            intent.getLongExtra("network",0L), { caption.text = it }, { detail ->
+                tvNote = detail
+                if (intent.getBooleanExtra("nativeOnly",false))
+                    end("uncertain","YouTube перестал передавать данные. Стратегия не оценена.")
+                else embedded()
+            }, { code, detail, result ->
+                playingInTv = true
+                observed = result
+                playback.seconds = result?.seconds ?: 0
+                caption.text = "Проверка в YouTube"
+                if (code=="pass") checkThumbnails(detail)
+                else end(code,detail,elapsedStart)
+            }).also { probe -> main.post { if (!finished) probe.start() } }
+    }
+    private fun embedded() {
+        if (finished) return
+        frame.removeAllViews()
+        createdAt = clock
+        playerTitle.text = "Встроенный видеотест"
+        status.text = "Открываем видеоплеер…"
         try {
             val w=WebView(this); view=w
             w.setBackgroundColor(Color.BLACK)
@@ -334,8 +376,8 @@ class VideoProbeActivity : Activity() {
             if (finished) return
             when {
                 videoNetwork() != expected -> end("invalid",networkChanged)
-                failure != null -> end("no_cover",failure,meter.startup)
-                else -> end("pass",playbackInfo,meter.startup)
+                failure != null -> end("no_cover",failure,elapsedStart)
+                else -> end("pass",playbackInfo,elapsedStart)
             }
         }
         main.postDelayed({ complete("Тайм-аут загрузки обложек") }, CoverProbe.LIMIT_MS)
@@ -351,10 +393,14 @@ class VideoProbeActivity : Activity() {
         // This handler belongs only to the current player. Drop both the polling
         // loop and the pending image timeout as soon as the result is decided.
         finished=true;main.removeCallbacksAndMessages(null)
-        android.util.Log.i("SVVideo","attempt=${intent.getIntExtra("index",0)} result=$code media=${meter.seconds}s startup=${start}ms $reason")
+        native?.close()
+        android.util.Log.i("SVVideo","attempt=${intent.getIntExtra("index",0)} result=$code media=${observed?.seconds ?: meter.seconds}s startup=${start}ms $reason")
         val b=Bundle().apply{putBinder("player_process",life);putString("token",ticket);putString("code",code);putString("reason",reason);putLong("ms",start)
+            putBoolean("nativeTv",playingInTv)
+            putString("tvNote",tvNote)
             if (code == "pass" && checkingCovers) {
-                putInt("covers",2);putLong("stable",meter.stableMs);putInt("resets",meter.resets)
+                putInt("covers",2);putLong("stable",observed?.stableMs ?: meter.stableMs)
+                putInt("resets",observed?.resets ?: meter.resets)
             }
         }
         @Suppress("DEPRECATION")
@@ -364,12 +410,18 @@ class VideoProbeActivity : Activity() {
     private fun stopFromRemote() = end("stop","Видеотест остановлен с пульта.")
     @Deprecated("TV remote back")
     override fun onBackPressed() = stopFromRemote()
+    override fun onResume() {
+        super.onResume()
+        if (!finished) native?.resumed()
+    }
     override fun onPause(){
-        if(!finished) end("pause","Видеотест приостановлен при выходе из приложения.")
+        if (!finished && native?.inClient == true) native?.paused()
+        else if(!finished) end("pause","Видеотест приостановлен при выходе из приложения.")
         if (!checkingCovers) view?.onPause()
         super.onPause()
     }
     override fun onDestroy(){
+        native?.close()
         main.removeCallbacks(loop)
         view?.let { w-> (w.parent as? ViewGroup)?.removeView(w);w.stopLoading();w.destroy() };view=null
         super.onDestroy()

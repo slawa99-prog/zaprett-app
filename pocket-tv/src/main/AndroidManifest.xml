@@ -37,6 +37,8 @@
         </provider>
         <service android:name=".ModuleUpdateService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".CodecProbeService" android:exported="false" android:process=":codecprobe" />
+        <service android:name=".TvObserverService" android:exported="false" android:stopWithTask="true"
+            android:foregroundServiceType="shortService" android:process=":videoprobe" />
         <activity android:name=".VideoProbeActivity" android:exported="false" android:process=":videoprobe"
             android:excludeFromRecents="true" android:screenOrientation="landscape" />
         <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape">

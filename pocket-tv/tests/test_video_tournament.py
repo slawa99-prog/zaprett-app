@@ -226,7 +226,7 @@ def repair_case(name, flags='', session=False, off=False):
         assert events==['try BASE','try A-network-first','try B-slow','commit B-slow'],events
         assert data('qa-live')==data('qa-selection')=='B-slow'
         until(lambda:any(n.get('text')=='Встроенный тест пройден' for n in screen()),20,'No confirmation')
-        focus('Открыть YouTube и проверить видео',[])
+        focus('Открыть YouTube',[])
         screenshot('repair-result.png')
         sh('am','force-stop',PKG)
         launch()
@@ -268,7 +268,7 @@ if '--same' in sys.argv:
     checkpoint='shared_prefs/video_tournament.xml'
     priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=30 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=31 ' in sh('dumpsys','package',PKG)
     time.sleep(5)
     assert not sh('pidof',PKG,check=False).strip()
     assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
@@ -278,8 +278,8 @@ if '--same' in sys.argv:
     until(lambda:any('2alt4' in n.get('text','') for n in screen()),24,'Upgrade lost 2alt4')
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
     assert 'old-request' not in priv('cat',checkpoint)
-    screenshot('same-150.png')
-    note('Android package upgrade 1.2.13 -> 1.5.0, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    screenshot('same-160.png')
+    note('Android package upgrade 1.2.13 -> 1.6.0, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         # Run the actual reader on the AOSP runner. Only substitute package
         # resolution with the test shell's own UID and point it at two mock files.
@@ -337,170 +337,129 @@ tv_evidence "$since"
         until(lambda:any(n.get('text')=='Открыть YouTube' and n.get('focused')=='true' for n in screen()),20,'Refresh did not restore focused launcher')
         note('OK during a delayed status read kept Home focused and did not open the TV client.')
         events=[]
-        def check_tv(command, screenshot_name):
-            until(lambda:resumed(pkg),15,'TV launch failed after '+command)
+        smart='org.smarttube.stable'
+        launcher_fixture(Path(tmp),smart,'LEANBACK_LAUNCHER')
+        def check_return(package, label, command=None):
+            until(lambda:resumed(package),18,'TV launch failed for '+package)
             key('BACK')
-            until(lambda:any('Как работает YouTube на 2alt4' in n.get('text','') for n in screen()),24,'No TV feedback')
-            screenshot(screenshot_name)
-            assert any(n.get('text')=='С аккаунтом работает, без входа — нет' for n in screen())
-            key('DPAD_CENTER')
-            until(lambda:'tv_working_name' in priv('cat','shared_prefs/friendly.xml'),15,'Not saved')
-            events.extend([command+' 2alt4','close-youtube'])
+            until(lambda:resumed(PKG),15,'Pocket did not resume after '+package)
+            nodes=until(lambda:[n for n in screen() if n.get('package')==PKG and n.get('text')==label
+                                and n.get('focused')=='true' and n.get('enabled')=='true'],
+                        24,'Missing remote focus after '+package+': '+label)
+            assert len(nodes)==1
+            assert_clean()
+            if command: events.extend([command+' 2alt4','close-youtube'])
             assert data('qa-selection')==data('qa-live')=='2alt4'
             assert data('qa-events').splitlines()==events,data('qa-events')
             assert not record() and not record('repair')
-        key('DPAD_LEFT')
+        def assert_clean():
+            labels=[n.get('text','') for n in screen()]
+            assert labels and not any(l.startswith(('Как работает YouTube','Как прошла проверка YouTube TV',
+                'Видео работает в YouTube?', 'С аккаунтом работает, без входа', 'Обычный ролик работает',
+                'Не проверял','Без входа видео не идёт','Проверить YouTube TV','Открыть YouTube и проверить видео'))
+                for l in labels), labels
+            friendly=priv('cat','shared_prefs/friendly.xml',check=False)
+            assert 'name="awaiting_video" value="true"' not in friendly
+            assert 'tv_working_name' not in friendly and 'smart_name' not in friendly
+            assert 'name="started"' not in priv('cat','shared_prefs/tv_trial.xml',check=False)
+
+        # A plain player launch is never a successful video test. Returning must
+        # leave the original action focused, with no pending trial or log read.
+        assert_clean()
+        key('DPAD_CENTER')
+        check_return(pkg,'Открыть YouTube')
+        key('DPAD_RIGHT')
+        focus('SmartTube',[])
+        key('DPAD_CENTER')
+        check_return(smart,'SmartTube')
+        screenshot('same-home-return.png')
+        note('Home launches the TV and SmartTube fixtures without a survey, log read, score or settings change.')
+        key('DPAD_LEFT');key('DPAD_LEFT')
         focus('Диагностика',['DPAD_DOWN']*3)
         key('DPAD_CENTER')
+        focus('Исправить YouTube',[])
+        assert_clean()
         screenshot('same-diagnostics.png')
-        focus('Другие действия · Перезапуск и TCP',['DPAD_DOWN']*7)
+        key('DPAD_DOWN');focus('Открыть YouTube',[])
         key('DPAD_CENTER')
-        focus('Перезапустить 2alt4 и YouTube',['DPAD_DOWN']*3)
+        check_return(pkg,'Открыть YouTube')
+        key('DPAD_DOWN');focus('Открыть SmartTube',[])
+        key('DPAD_CENTER')
+        check_return(smart,'Открыть SmartTube')
+        note('Both launchers return to the same diagnostic shortcut with no request to score the player.')
+        key('DPAD_LEFT')
+        focus('Настройки',['DPAD_DOWN']*3)
+        key('DPAD_CENTER')
+        focus('Расширенные настройки',['DPAD_DOWN']*5)
+        key('DPAD_CENTER')
+        restart='Перезапустить 2alt4 и YouTube'
+        focus(restart,['DPAD_DOWN']*6)
         screenshot('same-restart.png')
         key('DPAD_CENTER')
         tap('Перезапустить')
-        check_tv('reapply','same-feedback.png')
-        note('Remote -> same strategy restart -> stub TV client -> feedback. No tournament or network scan.')
+        check_return(pkg,restart,'reapply')
+        note('Remote -> advanced settings -> same strategy restart -> stub TV client. No questionnaire or scan.')
         off='YouTube через TCP'
         on='YouTube через TCP · Включено'
-        focus(off,['DPAD_DOWN']*6)
+        focus(off,['DPAD_DOWN']*2)
         screenshot('same-tcp-off.png')
         key('DPAD_CENTER')
         tap('Отмена')
         assert data('qa-events').splitlines()==events and resumed(PKG)
         for label,confirm,command,after in [(off,'Включить TCP','tv-tcp-on',on),(on,'Вернуть режим','tv-tcp-off',off)]:
-            focus(label,['DPAD_DOWN']*6)
+            focus(label,[])
             key('DPAD_CENTER')
             tap(confirm)
-            check_tv(command,'same-'+command+'-feedback.png')
-            focus(after,['DPAD_DOWN']*6)
+            check_return(pkg,after,command)
             screenshot('same-'+command+'.png')
         priv('sh','-c','[ ! -e files/qa-tv-tcp ]')
-        note('Cancel preserved settings. After explicit confirmations both TCP mode changes relaunched the fixture with 2alt4 untouched. '+str(events))
-        def choose_first(label):
-            # The list owns focus, with row 0 selected on the TV remote.
-            # An XML leaf has false truth value even when its text matched.
-            until(lambda:any(n.get('text')==label for n in screen()),20,'Missing option '+label)
-            key('DPAD_CENTER')
-        def tv_return():
-            until(lambda:resumed(pkg),35,'TV did not open')
-            key('BACK')
-            until(lambda:any('Как прошла проверка YouTube TV' in n.get('text','') for n in screen()),24,'Missing TV feedback')
-        def user_feedback():
-            return {e.get('name'):e.get('value',e.text) for e in ET.fromstring(priv('cat','shared_prefs/friendly.xml'))
-                if e.get('name','').startswith(('tv_working','tv_failed','before_switch','switch_to'))}
-        before_short=user_feedback()
-        assert before_short.get('tv_working_name')=='2alt4'
-        priv('touch','files/qa-short')
-        focus('Проверить YouTube TV',['DPAD_UP']*10)
+        note('Cancel preserved settings. Only explicit TCP mode changes relaunched the fixture, preserving 2alt4. '+str(events))
+
+        # Only an explicit selection may change this setup. Keep the one-step
+        # rollback available even though "did the video work?" is gone.
+        focus('Стратегии',['DPAD_UP']*6)
         key('DPAD_CENTER')
-        tap('Открыть YouTube TV')
-        tv_return()
-        for _ in range(3):key('DPAD_DOWN')
-        key('DPAD_CENTER')
-        events+=['close-youtube','evidence']
-        until(lambda:any('Shorts работает · сравните' in n.get('text','') for n in screen()),25,'No short reference')
+        focus('Подбор стратегий',[])
+        key('DPAD_DOWN');key('DPAD_CENTER')
+        tap('Выбрать и перезапустить')
+        until(lambda:data('qa-selection')==data('qa-live')=='A-network-first',18,'Manual selection failed')
+        until(lambda:any('A-network-first' in n.get('text','') and 'ВЫБРАНА' in n.get('text','')
+                         for n in screen()),18,'Active strategy label did not refresh')
+        assert_clean()
+        events.append('apply A-network-first')
         assert data('qa-events').splitlines()==events,data('qa-events')
-        assert user_feedback()==before_short,(user_feedback(),before_short)
-        assert 'OPENED_AVC' in priv('cat','shared_prefs/tv_short.xml')
-        screenshot('same-short-reference.png')
-        priv('rm','files/qa-short')
-        focus('Проверить YouTube TV',[])
         key('DPAD_CENTER')
-        tap('Открыть YouTube TV')
-        tv_return()
-        screenshot('same-tv-outcome.png')
-        key('DPAD_DOWN')
-        key('DPAD_DOWN')
+        choices=[n.get('text','').casefold() for n in screen() if n.get('class')=='android.widget.Button']
+        assert sorted(choices)==sorted(['открыть youtube','закрыть']),choices
+        key('BACK');key('BACK')
+        focus('Вернуть прежнюю стратегию · 2alt4',['DPAD_DOWN']*12)
         key('DPAD_CENTER')
-        events+=['close-youtube','evidence']
-        until(lambda:any(n.get('text')=='Другие варианты для YouTube TV' for n in screen()),22,'Missing alternatives')
-        assert data('qa-events').splitlines()==events,data('qa-events')
-        assert data('qa-selection')==data('qa-live')=='2alt4'
-        trial=priv('cat','shared_prefs/tv_trial.xml')
-        assert 'TIMEOUT=2' in trial and 'MC_OTHER=40' in trial,trial
-        assert 'Рабочий Shorts · прочитан · MC_OTHER=40, OPENED_AVC=1' in trial,trial
-        assert 'Новые коды относительно Shorts · TIMEOUT' in trial,trial
-        assert 'OPENED_AVC' not in priv('cat','shared_prefs/tv_short.xml',check=False)
-        note('Working Short did not certify the regular player. Only the additional timeout is shown as new. Reference consumed.')
-        codecs=trial.split('Без сети · ')[1].splitlines()[0].split('Правило')[0]
-        for tag in ('AVC','VP9','AAC','OPUS'):
-            assert tag+'=OK' in codecs,codecs
-        assert 'AV1=' in codecs,codecs
-        note('Off-screen sample decoding on Android emulator. '+codecs[:125])
-        screenshot('same-tv-failed.png')
-        focus('Другие варианты для YouTube TV',['DPAD_UP']*8+['DPAD_DOWN']*4)
-        key('DPAD_DOWN')
-        focus('Отчёт YouTube TV',[])
-        key('DPAD_CENTER')
-        until(lambda:any('TIMEOUT=2' in n.get('text','') for n in screen()),16,'TV summary missing')
-        screenshot('same-tv-report.png')
-        key('BACK')
-        focus('Другие варианты для YouTube TV',['DPAD_UP']*3)
-        key('DPAD_CENTER')
-        assert not any(n.get('text') in ('BASE','2alt4') for n in screen())
-        choose_first('B-slow')
-        tap('Включить и проверить')
-        tv_return()
-        tap('Не проверял')
-        events+=['apply B-slow','close-youtube']
-        until(lambda: any(n.get('text')=='Проверить YouTube TV' for n in screen()),22,'Cancel did not release controls')
-        assert data('qa-events').splitlines()==events,data('qa-events')
-        assert data('qa-selection')==data('qa-live')=='B-slow'
-        assert not record() and not record('repair')
-        focus('Вернуть прежнюю стратегию · 2alt4',['DPAD_UP']*6+['DPAD_DOWN']*12)
-        key('DPAD_CENTER')
-        tap('Попробовать')
+        tap('Вернуть')
         until(lambda:data('qa-selection')==data('qa-live')=='2alt4',18,'Return to 2alt4 failed')
-        assert data('qa-events').splitlines()==events+['apply 2alt4']
-        note('Explicit TV check, separate error feedback, group exclusion, consent, cancellation without another log read, return to 2alt4 OK. Stub client, simulated evidence.')
-        events+=['apply 2alt4']
-        # A self-reported profile difference is not a request for recovery or a log read.
-        guest='Без входа видео не идёт'
-        focus(guest,['DPAD_UP']*12+['DPAD_DOWN']*3)
-        key('DPAD_CENTER')
-        tap('Закрыть')
-        assert data('qa-events').splitlines()==events
-        focus(guest,[])
-        key('DPAD_CENTER')
-        tap('Открыть YouTube')
-        until(lambda:resumed(pkg),18,'Profile check did not launch TV client')
-        key('BACK')
-        until(lambda:any(n.get('text')=='Видео работает в YouTube?' for n in screen()),22,'Missing feedback')
-        focus('Обычный ролик работает',[])
-        assert not any(n.get('text') in ('Открыть YouTube и проверить видео','Проверить YouTube TV',
-            'Перезапустить 2alt4 и YouTube','YouTube через TCP') for n in screen())
-        screenshot('same-compare.png')
-        key('DPAD_DOWN')
-        focus('С аккаунтом работает, без входа — нет',[])
-        key('DPAD_CENTER')
-        until(lambda:any(n.get('text')=='С аккаунтом видео работает' for n in screen()),20,'No profile guidance')
-        assert not any(n.get('text') in ('Исправить YouTube','Другие варианты для YouTube TV') for n in screen())
-        feedback=user_feedback()
-        assert 'tv_failed_name' not in feedback and 'tv_working_suspended' not in feedback,feedback
-        assert feedback.get('tv_working_name')=='2alt4' and feedback.get('tv_working_at')==before_short.get('tv_working_at'),feedback
-        assert '2alt4' in priv('cat','shared_prefs/tv_profile.xml')
-        screenshot('same-profile.png')
+        events.append('apply 2alt4')
+        assert data('qa-events').splitlines()==events and not record() and not record('repair')
+        assert_clean()
+        note('Explicit manual selection and rollback kept working without surveys, player launches, or network scans.')
+
+        # A launcher alone cannot play a watch URI. With no verified native
+        # signals, one-tap recovery must still test the original strategy.
         sh('am','force-stop',PKG)
         launch()
-        until(lambda:any('По вашему ответу YouTube работает с аккаунтом' in n.get('text','') for n in screen()),23,'Lost profile note')
-        screenshot('same-profile-home.png')
-        focus('Просмотр без входа',['DPAD_DOWN']*2)
+        until(lambda:any(n.get('text')=='Открыть YouTube' for n in screen()),24,'Home did not reload')
+        key('DPAD_LEFT');key('DPAD_RIGHT')
+        focus('Исправить YouTube',['DPAD_DOWN'])
         key('DPAD_CENTER')
-        tap('Открыть YouTube')
-        until(lambda:resumed(pkg),18,'Known profile did not open player')
-        key('BACK')
-        until(lambda:any(n.get('text')=='Просмотр без входа' for n in screen()),20,'Profile launch was not restored')
-        assert 'name="awaiting_video" value="true"' not in priv('cat','shared_prefs/friendly.xml')
-        focus('Просмотр без входа',['DPAD_DOWN']*2)
-        key('DPAD_CENTER')
-        tap('Снять отметку')
-        until(lambda:any(n.get('text')=='Исправить YouTube' for n in screen()),15,'Profile note was not cleared')
-        assert data('qa-selection')==data('qa-live')=='2alt4'
+        tap('Начать проверку')
+        until(lambda:record('repair').get('p')=='done',85,'Fallback did not complete')
+        result=record('repair')
+        assert result['observeOnly'] and result['win']=='2alt4' and result['webOnly'] and not result['nativeTv'],result
+        assert 'final=false invalid=false' in data('qa-covers')
+        until(lambda:any(n.get('text')=='Встроенный тест пройден' for n in screen()),20,'No fallback label')
+        assert_clean()
+        assert not record() and data('qa-selection')==data('qa-live')=='2alt4'
         assert data('qa-events').splitlines()==events,data('qa-events')
-        assert not record() and not record('repair')
-        priv('sh','-c','[ ! -e files/qa-tv-tcp ]')
-        note('Guest comparison: 2alt4 and TCP off preserved, feedback-only focus, persisted after restart, cleared manually. No log read, scan or automatic fallback.')
+        screenshot('same-fallback.png')
+        note('Launcher-only TV fixture. Embedded playback plus covers verified without reconfiguring 2alt4.')
     sys.exit(0)
 
 if '--covers' in sys.argv:
@@ -521,7 +480,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.5.0',QA)]:
+    for version,apk in [('1.4.0',previous),('1.6.0',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')
@@ -618,6 +577,7 @@ v=record();events=data('qa-events')
 passes=[x for x in v['rows'] if x[1]=='pass']
 best=min(passes,key=lambda x:(x[5]>0,x[4],x[5]))[0]
 assert 'final=true invalid=false' in data('qa-covers') and v['confirmClip']==-1, v
+assert v['webOnly'] and not v['nativeTv'],v
 assert v['p']=='done' and v['win']==best and data('qa-selection')==best,(v,events)
 assert [x[0] for x in passes]==['B-slow','C-mid','E','F-late','G-reserve'] and len(v['rows'])==8,(v,events)
 assert events.splitlines()[-2:]==['try H-last','commit '+best],events

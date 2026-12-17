@@ -13,7 +13,14 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     // null = automatic (requires a completed network session), "" = no live session
     val directSession: String? = null, val catalogOnly: Boolean = false,
     val repair: Boolean = false, val observeOnly: Boolean = false, val exhausted: Boolean = false,
-    val meterRevision: Int = 3, val confirmClip: Int = -1, val startedBoot: Long = 0L) {
+    val meterRevision: Int = 3, val confirmClip: Int = -1, val startedBoot: Long = 0L,
+    val nativeTv: Boolean = false, val webOnly: Boolean = false, val tvNote: String = "") {
+    // A ranking never mixes time measurements from two different clients.
+    val playerLabel get() = when {
+        nativeTv -> "YouTube"
+        webOnly || rows.isNotEmpty() || !inProgress -> "Встроенный тест"
+        else -> "Автопроверка"
+    }
     // Android network handles may be reused after a reboot.
     fun currentFor(boot: Long, activeNetwork: Long) =
         startedBoot != 0L && startedBoot == boot && activeNetwork != 0L && network == activeNetwork
@@ -43,7 +50,9 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     }
 
     fun diagnosticText() = buildString {
-        append("$phase · проверено ${rows.size}/${queue.size} · встроенный тест прошли $passCount")
+        val outcome = if (nativeTv) "в YouTube проверку прошли" else "встроенный тест прошли"
+        append("$phase · проверено ${rows.size}/${queue.size} · $outcome $passCount")
+        if (tvNote.isNotEmpty()) append(" · $tvNote")
         if (needsFreshVideo) append(" · старый тест без проверки обложек")
         if (clip == 1) append(if (firstClipError.isEmpty()) " · резервный ролик после пяти неудачных попыток" else " · резервный ролик после отказа плеера")
         if (message.isNotBlank()) append(" · ").append(message)
@@ -62,6 +71,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     }
 
     fun encode() = JSONObject().put("id", id).put("cat", catalog).put("orig", original).put("on", wasOn)
+        .put("nativeTv",nativeTv).put("webOnly",webOnly).put("tvNote",tvNote)
         .put("startedBoot",startedBoot).put("confirmClip",confirmClip).put("meterRevision", meterRevision).put("repair", repair).put("observeOnly", observeOnly).put("exhausted", exhausted)
         .put("direct", directSession).put("catalogOnly", catalogOnly)
         .put("q", JSONArray(queue)).put("net", network).put("p", phase).put("o", owned).put("t", token)
@@ -82,9 +92,12 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
                         row.optLong(4,row.getLong(2)),row.optInt(5,0))
                 }, o.getString("p"), o.optString("o"), o.optString("t"), o.optString("msg"), o.optString("win"),o.optInt("clip",0),o.optString("firstClipError"),
                 if (o.has("direct")) o.getString("direct") else null, o.optBoolean("catalogOnly"),
-                o.optBoolean("repair"), o.optBoolean("observeOnly"), o.optBoolean("exhausted"), o.optInt("meterRevision",1),o.optInt("confirmClip",-1),o.optLong("startedBoot",0L))
+                o.optBoolean("repair"), o.optBoolean("observeOnly"), o.optBoolean("exhausted"), o.optInt("meterRevision",1),o.optInt("confirmClip",-1),o.optLong("startedBoot",0L),
+                o.optBoolean("nativeTv",false),o.optBoolean("webOnly",a.length() > 0),
+                o.optString("tvNote").take(160))
             // A torn checkpoint must never select a strategy or crash startup.
-            if (decoded.id.isBlank() || decoded.queue.isEmpty() ||
+            if (decoded.id.isBlank() || decoded.queue.isEmpty() || (decoded.nativeTv && decoded.webOnly) ||
+                (!decoded.nativeTv && !decoded.webOnly && decoded.rows.any { it.passed }) ||
                 (decoded.repair && (decoded.queue.first() != decoded.original || !decoded.catalogOnly ||
                     decoded.queue.size > 5 || decoded.network == 0L)) ||
                 (decoded.observeOnly && (!decoded.repair || !decoded.wasOn || decoded.owned.isNotEmpty())) ||
@@ -306,8 +319,8 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                     stop("Сохранённые варианты не прошли проверку. Попробуйте полный подбор.", false)
                     return
                 }
-                val why = if (decision.passes == 0) "Ни одна стратегия не прошла встроенный тест видео и обложек."
-                    else "Встроенный тест прошли ${decision.passes} из ${v.queue.size}. Для автовыбора нужно ${VideoRank.MIN_PASSES}. Можно выбрать стратегию вручную."
+                val why = if (decision.passes == 0) "Не удалось подтвердить видео и обложки."
+                    else "${v.playerLabel} · прошли ${decision.passes} из ${v.queue.size}. Для автовыбора нужно ${VideoRank.MIN_PASSES}. Можно выбрать стратегию вручную."
                 stop(why, false)
                 return
             }
@@ -385,7 +398,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 outcome != "committed" -> handleFailure(outcome)
                 else -> {
                     store(run!!.copy(phase="done",winner=winner,owned="",token="",confirmClip=-1,
-                        message="Встроенный тест пройден. Включена $winner."))
+                        message=if(v.nativeTv) "Проверка YouTube пройдена. Включена $winner." else "Встроенный тест пройден. Включена $winner."))
                     changed(true)
                 }
             }
@@ -393,9 +406,20 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     }
 
     fun result(token: String, status: String, start: Long, reason: String, covers: Int = 0,
-               stableMs: Long = 0, resets: Int = -1) {
-        val v=run ?: return
-        if (v.phase!="playing" || token!=v.token) return
+               stableMs: Long = 0, resets: Int = -1, nativeTv: Boolean = false, note: String = "") {
+        val active=run ?: return
+        if (active.phase!="playing" || token.isEmpty() || token!=active.token) return
+        if (status=="pause" || status=="stop" || status=="invalid") {
+            stop(reason.ifBlank { "Проверка прервана." },status=="pause")
+            return
+        }
+        if (status=="uncertain" || active.nativeTv && !nativeTv || active.webOnly && nativeTv) {
+            store(active.copy(tvNote=reason.take(155)))
+            stop("Не удалось подтвердить видео в YouTube. Проверьте вход в профиль или откройте SmartTube.",false)
+            return
+        }
+        val v=active.copy(nativeTv=nativeTv,webOnly=!nativeTv,tvNote=active.tvNote.ifBlank { note.take(155) })
+        if (v != active) store(v)
         val name = if (v.observeOnly) v.original else v.owned
         val mark = VideoMark(name,status,start,reason.take(180),stableMs,resets)
         if (status=="pass" && (!mark.passed || covers != 2)) {

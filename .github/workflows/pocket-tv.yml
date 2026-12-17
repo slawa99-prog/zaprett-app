@@ -43,6 +43,9 @@ jobs:
           - mode: covers
             api: 34
             target: default
+          - mode: native
+            api: 34
+            target: default
           - mode: repair
             api: 34
             target: default
@@ -100,7 +103,7 @@ jobs:
           ram-size: 2048M
           disable-animations: true
           emulator-options: -no-window -no-snapshot -gpu swiftshader -feature -Vulkan -noaudio -no-boot-anim -camera-back none
-          script: python3 pocket-tv/tests/test_video_tournament.py --${{ matrix.mode }}
+          script: python3 pocket-tv/tests/${{ matrix.mode == 'native' && 'test_native_tv.py' || 'test_video_tournament.py' }} --${{ matrix.mode }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -158,7 +161,7 @@ jobs:
       - uses: android-actions/setup-android@v4
       - uses: actions/checkout@v4
         with:
-          ref: 7f15d88b02eb039f339ad1bd8ccce9b6e41c20dd
+          ref: 9b2c42853e6b6c05a310c6961c7b25d140f72294
           path: qa-previous
       - name: Compare progress with the previous release
         run: sudo python3 pocket-tv/tests/test_progress_equivalence.py qa-previous/pocket-tv/src/main/assets/pocket_bridge.sh --measure
@@ -209,7 +212,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sv-pocket-1.5.0
+          name: sv-pocket-1.6.0
           path: |
             pocket-tv/build/outputs/apk/debug/*.apk
             pocket-tv/build/reports/

@@ -4,6 +4,23 @@ import java.io.File
 
 // Only present in upgradeQa. Package replacement and process lifecycle are real.
 class UpgradeQaApplication : PocketApplication() {
+    // The test emulator has no Magisk. Only a fresh CI fixture with a private
+    // nonce can use the runner's fixed, hash-matched diagnostic commands.
+    private fun qaRead(request: String): String {
+        val nonce = File(filesDir, "qa-native").readText().trim()
+        return java.net.Socket().use { socket ->
+            socket.soTimeout = 7000
+            socket.connect(java.net.InetSocketAddress("127.0.0.1", 38651), 1500)
+            socket.getOutputStream().write("$nonce $request\n".toByteArray())
+            socket.getInputStream().bufferedReader().readText().trim()
+        }
+    }
+
+    internal override fun returnFromTv(taskId: Int): Boolean {
+        if (!File(filesDir, "qa-native").exists()) return false
+        return runCatching { qaRead("focus-$taskId") == "OK" }.getOrDefault(false)
+    }
+
     override fun checkCovers(network: android.net.Network, clip: Int, finalCheck: Boolean): String? {
         if (File(filesDir,"qa-real-player").exists()) return super.checkCovers(network,clip,finalCheck)
         val invalid = File(filesDir,"qa-no-cover").exists() ||
@@ -30,6 +47,13 @@ class UpgradeQaApplication : PocketApplication() {
         }
     }
     override fun onCreate() {
+        if (File(filesDir, "qa-native").exists()) {
+            TvSensor.testRunner = { command ->
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(command.trim().toByteArray())
+                qaRead(java.math.BigInteger(1, digest).toString(16).padStart(64, '0'))
+            }
+        }
         val mode = File(filesDir, "qa-mode")
         val events = File(filesDir, "qa-upgrade-events")
         if (mode.exists()) events.appendText("process\n")

@@ -30,7 +30,7 @@ class TvNavigationTest {
         }
         val names = (1..5).map { "s" + it }
         val success = VideoRun("r", "catalog", "s1", true, names, 123L,
-            rows=names.mapIndexed { i, name -> VideoMark(name,"pass",1000L+i) }, phase="done", winner="s1")
+            rows=names.mapIndexed { i, name -> VideoMark(name,"pass",1000L+i) }, phase="done", winner="s1", webOnly=true)
         val s = TestSnapshot("r","completed",5,catalogId="catalog",
             results=names.map { ProbeResult(it,"OK",1,1,1,1,1,1) })
         val m = ModuleInfo("v74","running","s1",names,true,versionCode=74,catalogId="catalog")
@@ -93,8 +93,18 @@ class TvNavigationTest {
 
     @Test fun corruptVideoCheckpointsDoNotCrashOrAutoApply() {
         val run = VideoRun("session","catalog","A",true,listOf("A","B"),123L,
-            rows=listOf(VideoMark("A","pass",2300)),phase="paused")
+            rows=listOf(VideoMark("A","pass",2300)),phase="paused",webOnly=true)
         assertEquals(run,VideoRun.decode(run.encode()))
+        val native = run.copy(nativeTv=true,webOnly=false)
+        assertEquals(native, VideoRun.decode(native.encode()))
+        assertNull(VideoRun.decode(run.copy(nativeTv=true).encode()))
+        assertNull(VideoRun.decode(run.copy(webOnly=false).encode()))
+        // A pre-1.6 pass was measured by the embedded player. It must not be
+        // relabelled as a YouTube TV pass or mixed with a native run.
+        val legacy = org.json.JSONObject(run.encode()).apply {
+            remove("nativeTv"); remove("webOnly"); remove("tvNote")
+        }
+        assertEquals(run, VideoRun.decode(legacy.toString()))
         for (id in listOf("",run.id)) {
             val manual = run.copy(directSession=id, catalogOnly=id.isEmpty())
             assertEquals(manual,VideoRun.decode(manual.encode()))
@@ -108,6 +118,12 @@ class TvNavigationTest {
         assertNull(VideoRun.decode(run.copy(queue=listOf("A","A")).encode()))
         assertNull(VideoRun.decode(run.copy(rows=listOf(VideoMark("A","pass",0))).encode()))
         assertNull(VideoRun.decode(run.copy(phase="done",winner="B").encode()))
+    }
+
+    @Test fun localCodecProbesRunIndependentlyOfPlaybackFeedback() {
+        val result = CodecProbes.run(instrument.targetContext)
+        for (name in listOf("AVC", "VP9", "AAC", "OPUS")) assertTrue(result, "$name=OK" in result)
+        assertTrue(result, "AV1=" in result)
     }
 
     @Test fun identicalProgressAvoidsWritesButChangedOrDamagedHistoryIsSaved() {
@@ -275,6 +291,9 @@ class TvNavigationTest {
         key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("home_help")
         screenshot(activity, "00-after-down")
         key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("home_test")
+        key(KeyEvent.KEYCODE_DPAD_CENTER); expectFocus("test_youtube")
+        key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("test_all")
+        key(KeyEvent.KEYCODE_DPAD_RIGHT); expectFocus("video_only")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         assertTrue(instrument.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("сохранённому рейтингу").isNotEmpty())
         key(KeyEvent.KEYCODE_BACK); waitForWindow(activity); expectFocus("video_only")
@@ -470,62 +489,30 @@ class TvNavigationTest {
         waitForList(results)
         key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("test_youtube")
 
-        click("nav_5")
-        instrument.runOnMainSync { app.videoOpened() }
-        expectFocus("video_yes")
-        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("video_profile")
-        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("video_no")
-        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("video_skip")
-        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("video_no")
-        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("video_profile")
-        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("video_yes")
-        screenshot(activity, "03-help-feedback")
-        click("video_yes")
-        assertEquals("general (ALT11)", app.confirmedName)
-        assertTrue(app.selectedConfirmed)
-        instrument.runOnMainSync { assertEquals("help_home", activity.currentFocus?.tag) }
-        instrument.runOnMainSync { app.videoOpened() }
-        click("video_no")
-        assertFalse(app.selectedConfirmed)
-        assertNotNull(app.nextStrategy)
-        assertFalse(app.notice.contains("Сохранена рабочая"))
-        instrument.runOnMainSync { assertEquals("next_strategy", activity.currentFocus?.tag) }
-        screenshot(activity, "04-help-next")
-        instrument.runOnMainSync { app.videoOpened(true) }
-        expectFocus("video_yes")
-        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("video_no")
-        click("video_skip")
-        assertFalse(app.awaitingVideo)
-        assertFalse(app.smartConfirmed)
-        // The guest-only answer reinstates the earlier success without
-        // changing its time or running a repair, even after a failure.
-        val beforeComparison = app.confirmedAt
         val callsBefore = fake.calls
-        instrument.runOnMainSync { app.videoOpened() }
-        click("video_profile")
+        val selectionBefore = fake.selected
+        click("nav_5"); expectFocus("smart_repair")
         instrument.runOnMainSync {
-            assertFalse(app.awaitingVideo)
-            assertFalse(app.tvFailedHere)
-            assertTrue(app.selectedConfirmed)
-            assertEquals(beforeComparison, app.confirmedAt)
-            assertEquals(View.GONE,tagged(activity, "smart_repair").visibility)
-            app.repairYoutube()
+            for (tag in listOf("video_yes", "video_profile", "video_no", "video_skip", "tv_check",
+                    "tv_profile", "restart_youtube", "youtube_tcp", "next_strategy")) {
+                assertFalse("Unexpected action $tag", activity.window.decorView.findViewWithTag<View>(tag)?.isShown == true)
+            }
+        }
+        screenshot(activity, "03-diagnostics")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("help_youtube")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("help_smarttube")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("diagnose")
+        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("help_smarttube")
+        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("help_youtube")
+        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("smart_repair")
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue(instrument.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("Проверить сеть и видео?").isNotEmpty())
+        shell("screencap -p /sdcard/Download/pocket-tv-qa/04-repair-confirm.png")
+        key(KeyEvent.KEYCODE_BACK); waitForWindow(activity); expectFocus("smart_repair")
+        instrument.runOnMainSync {
             assertFalse(app.checkingRepair)
+            assertEquals(selectionBefore, fake.selected)
             assertEquals(callsBefore, fake.calls)
-            app.videoFailed(false)
-            assertTrue(app.tvFailedHere)
-            assertFalse(app.selectedConfirmed)
-            app.videoOpened(true)
-            app.videoWorks()
-            assertTrue(app.smartConfirmed)
-            assertFalse(app.selectedConfirmed)
-            app.videoFailed(false)
-            assertTrue(app.smartConfirmed)
-            app.videoWorks(false)
-            app.videoFailed(true)
-            assertTrue(app.selectedConfirmed)
-            assertFalse(app.smartConfirmed)
-            app.videoFailed(false)
         }
 
         click("nav_6"); click("open_updates")

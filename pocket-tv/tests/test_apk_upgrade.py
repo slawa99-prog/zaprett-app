@@ -27,10 +27,10 @@ def priv(*args, check=True):
     return shell('run-as', PKG, *args, check=check)
 
 
-def prefs():
+def prefs(name='friendly'):
     try:
         return {e.get('name'): e.get('value', e.text or '') for e in
-                ET.fromstring(priv('cat', 'shared_prefs/friendly.xml', check=False))}
+                ET.fromstring(priv('cat', f'shared_prefs/{name}.xml', check=False))}
     except ET.ParseError:
         return {}
 
@@ -44,11 +44,23 @@ def note(msg):
 def old_install():
     adb('uninstall', PKG, check=False)
     assert 'Success' in adb('install', PREVIOUS)
-    assert 'versionCode=29 ' in shell('dumpsys', 'package', PKG)
+    assert 'versionCode=30 ' in shell('dumpsys', 'package', PKG)
     shell('am', 'start', '-W', '-n', PKG+'/.MainActivity')
     shell('input', 'keyevent', 'KEYCODE_HOME')
     shell('am', 'kill', PKG)  # force-stop would intentionally suppress background work.
-    priv('sh', '-c', 'mkdir -p files; echo 2alt4 > files/qa-selected; echo off > files/qa-mode; : > files/qa-upgrade-events')
+    priv('sh', '-c', 'mkdir -p files shared_prefs; echo 2alt4 > files/qa-selected; echo off > files/qa-mode; : > files/qa-upgrade-events')
+    # Simulate leaving 1.5.0 with an unfinished client survey. Preserve existing
+    # startup settings and require the upgrade itself to be completely passive.
+    for name, tag, field, value in [('friendly', 'boolean', 'awaiting_video', 'true'),
+                                     ('tv_trial', 'long', 'started', '1234')]:
+        path = f'shared_prefs/{name}.xml'
+        raw = priv('cat', path, check=False)
+        root = ET.fromstring(raw) if raw.lstrip().startswith('<') else ET.Element('map')
+        for existing in root.findall(f"*[@name='{field}']"):
+            root.remove(existing)
+        ET.SubElement(root, tag, name=field, value=value)
+        priv('sh', '-c', 'echo '+shlex.quote(ET.tostring(root, encoding="unicode"))+' > '+path)
+        assert prefs(name).get(field) == value
 
 
 def starts():
@@ -62,10 +74,10 @@ def replaced(apk):
     manifest = subprocess.check_output([aapt,'dump','xmltree',apk,'AndroidManifest.xml'], text=True)
     for token in ('PocketReplacedReceiver', 'MY_PACKAGE_REPLACED', 'FastStartJob', 'RECEIVE_BOOT_COMPLETED'):
         assert token not in manifest, token
-    before = prefs()
+    before = prefs(), prefs('tv_trial')
     known = starts()
     assert 'Success' in adb('install', '-r', apk)
-    assert 'versionCode=30 ' in shell('dumpsys', 'package', PKG)
+    assert 'versionCode=31 ' in shell('dumpsys', 'package', PKG)
     for _ in range(10):
         time.sleep(1)
         assert not shell('pidof', PKG, PKG+':videoprobe', check=False).strip(), 'Unexpected SV Pocket process'
@@ -77,16 +89,16 @@ def replaced(apk):
     assert priv('cat', 'files/qa-selected').strip() == '2alt4'
     assert priv('cat', 'files/qa-mode').strip() == 'off'
     assert not priv('cat', 'files/qa-upgrade-events').strip()
-    assert prefs() == before, (before,prefs())
+    assert (prefs(), prefs('tv_trial')) == before, (before,prefs(),prefs('tv_trial'))
 
 
 REPORT.write_text('')
 old_install()
 replaced(CURRENT)
-note('Shipped 1.4.5 → 1.5.0 replacement. No receiver, job service, boot permission, process start or foreground launch. Data retained.')
+note('Shipped 1.5.0 → 1.6.0 replacement. No receiver, job service, boot permission, process start or foreground launch. Data retained.')
 old_install()
 replaced(QA)
-note('QA 1.4.5 → 1.5.0 replacement. No process or module queries while closed. Fast start remained off and 2alt4 unchanged.')
+note('QA 1.5.0 → 1.6.0 replacement. No process or module queries while closed. Fast start remained off and 2alt4 unchanged.')
 shell('am', 'start', '-W', '-n', PKG+'/.MainActivity')
 deadline = time.monotonic() + 30
 while time.monotonic() < deadline:
@@ -100,5 +112,7 @@ assert events[:3] == ['process','inspect off','fast'] and events.count('fast') =
 assert not any(e.startswith('unexpected') for e in events), events
 assert priv('cat', 'files/qa-selected').strip() == '2alt4'
 assert priv('cat', 'files/qa-mode').strip() == 'on'
+assert prefs().get('awaiting_video') != 'true' and 'started' not in prefs('tv_trial')
+note('Opening the upgraded app cleared stale 1.5.0 survey requests without starting playback.')
 note('Explicit UI launch, normal status read, boot-enabled module with fast start off. Foreground reconciliation enabled it once. '+str(events))
 adb('uninstall', PKG)

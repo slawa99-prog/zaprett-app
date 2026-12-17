@@ -870,7 +870,7 @@ class MainActivity : Activity() {
             val picking = s.active || app.video.locksControls
             val run = vr?.takeIf { app.video.matches(s, m) }
             val repair = app.video.lastEvent?.takeIf { it.repair && it.catalog == m.catalogId &&
-                !it.needsFreshVideo && it.phase == "done" && it.winner == m.selected && it.network == videoNetwork() }
+                !it.needsFreshVideo && it.phase == "done" && it.winner == m.selected && it.currentFor(app.video.bootStamp,videoNetwork()) }
             val passed = (repair ?: run)?.rows?.firstOrNull { it.name == m.selected && it.passed }
             health?.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -906,7 +906,8 @@ class MainActivity : Activity() {
                         m.service == "stopped" -> "Включите обход для просмотра видео"
                         repair != null && passed != null -> "Видео проверено  ·  Обложки 2/2"
                         app.selectedConfirmed -> "Видео подтверждено  ·  ${formatTime(app.confirmedAt / 1000)}"
-                        passed != null -> "Видео 20 с  ·  Обложки 2/2"
+                        passed != null && run?.currentFor(app.video.bootStamp,videoNetwork()) != true -> "Видео и обложки · прошлый тест"
+                        passed != null -> "Видеотест 20 с  ·  Обложки 2/2"
                         vr?.needsFreshVideo == true -> "Для проверки обложек запустите видеотест"
                         run?.rows?.any { it.name == m.selected } == true -> "Видео не прошло последнюю проверку"
                         else -> "Видео ещё не проверено"
@@ -1027,6 +1028,8 @@ class MainActivity : Activity() {
             controls["video_only"]?.text = if (paused) "Продолжить видеотест" else "Только видеотест"
             progressTitle?.text = when {
                 run?.confirming == true -> "Проверяем результат после включения"
+                run?.phase == "done" && !run.currentFor(app.video.bootStamp,videoNetwork()) ->
+                    "Сохранённый видеотест  ·  Лучшая — ${run.winner}"
                 run?.phase == "done" -> if (m.selected == run.winner) "Видеотест завершён  ·  Выбрана ${run.winner}"
                     else "Видеотест завершён  ·  Лучшая по видео — ${run.winner}"
                 run?.phase in setOf("paused", "stopped", "recover") -> run?.message

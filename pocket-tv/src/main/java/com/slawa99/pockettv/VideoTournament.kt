@@ -13,7 +13,10 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     // null = automatic (requires a completed network session), "" = no live session
     val directSession: String? = null, val catalogOnly: Boolean = false,
     val repair: Boolean = false, val observeOnly: Boolean = false, val exhausted: Boolean = false,
-    val meterRevision: Int = 3, val confirmClip: Int = -1) {
+    val meterRevision: Int = 3, val confirmClip: Int = -1, val startedBoot: Long = 0L) {
+    // Android network handles may be reused after a reboot.
+    fun currentFor(boot: Long, activeNetwork: Long) =
+        startedBoot != 0L && startedBoot == boot && activeNetwork != 0L && network == activeNetwork
     val confirming get() = confirmClip >= 0
     val inProgress get() = phase in setOf("ready","switch","playing","commit","recheck","restore","recover")
     val passCount by lazy { rows.count { it.passed } }
@@ -54,7 +57,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     }
 
     fun encode() = JSONObject().put("id", id).put("cat", catalog).put("orig", original).put("on", wasOn)
-        .put("confirmClip",confirmClip).put("meterRevision", meterRevision).put("repair", repair).put("observeOnly", observeOnly).put("exhausted", exhausted)
+        .put("startedBoot",startedBoot).put("confirmClip",confirmClip).put("meterRevision", meterRevision).put("repair", repair).put("observeOnly", observeOnly).put("exhausted", exhausted)
         .put("direct", directSession).put("catalogOnly", catalogOnly)
         .put("q", JSONArray(queue)).put("net", network).put("p", phase).put("o", owned).put("t", token)
         .put("clip", clip).put("firstClipError", firstClipError).put("msg", message).put("win", winner).put("rows", JSONArray().also { arr -> rows.forEach {
@@ -74,7 +77,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
                         row.optLong(4,row.getLong(2)),row.optInt(5,0))
                 }, o.getString("p"), o.optString("o"), o.optString("t"), o.optString("msg"), o.optString("win"),o.optInt("clip",0),o.optString("firstClipError"),
                 if (o.has("direct")) o.getString("direct") else null, o.optBoolean("catalogOnly"),
-                o.optBoolean("repair"), o.optBoolean("observeOnly"), o.optBoolean("exhausted"), o.optInt("meterRevision",1),o.optInt("confirmClip",-1))
+                o.optBoolean("repair"), o.optBoolean("observeOnly"), o.optBoolean("exhausted"), o.optInt("meterRevision",1),o.optInt("confirmClip",-1),o.optLong("startedBoot",0L))
             // A torn checkpoint must never select a strategy or crash startup.
             if (decoded.id.isBlank() || decoded.queue.isEmpty() ||
                 (decoded.repair && (decoded.queue.first() != decoded.original || !decoded.catalogOnly ||
@@ -104,6 +107,10 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     private val command: (String, VideoRun, String) -> String, private val changed: (Boolean) -> Unit,
     private val rejected: (String) -> Unit) {
     private val pref = context.getSharedPreferences("video_tournament", Context.MODE_PRIVATE)
+    // If a vendor hides the boot counter, only trust this process lifetime.
+    val bootStamp = runCatching {
+        android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT)
+    }.getOrNull()?.takeIf { it >= 0 }?.let { it.toLong()+1 } ?: -System.currentTimeMillis()
     private var ranking = VideoRun.decode(pref.getString("run", null))?.takeUnless { it.repair }
     var lastRepair = VideoRun.decode(pref.getString("repair", null))?.takeIf { it.repair }
         private set
@@ -121,8 +128,16 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     val locksControls get() = run?.inProgress == true
     var armed: String
         get() = pref.getString("armed", "").orEmpty()
-        set(value) { check(pref.edit().putString("armed", value).commit()) }
+        set(value) {
+            check(pref.edit().putString("armed", value).putInt("armed_version", BuildConfig.VERSION_CODE)
+                .putLong("armed_boot",bootStamp).commit())
+        }
     init {
+        // Never start applying candidates from a previous installation or boot
+        // just because a saved network scan is complete. Keep the results and
+        // the independent recovery of any strategy we actually took over.
+        if (armed.isNotEmpty() && (pref.getInt("armed_version",0) != BuildConfig.VERSION_CODE ||
+                pref.getLong("armed_boot",0L) != bootStamp)) armed = ""
         if (damagedCheckpoint) {
             val edit = pref.edit().remove("armed")
             if (ranking == null) edit.remove("run")
@@ -157,7 +172,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     } == true
     fun canResume(s: TestSnapshot, m: ModuleInfo, network: Long): Boolean {
         val v = run ?: return false
-        return !v.repair && v.phase == "paused" && !v.needsFreshVideo && matches(s,m) && network != 0L && v.network == network &&
+        return !v.repair && v.phase == "paused" && !v.needsFreshVideo && matches(s,m) && v.currentFor(bootStamp,network) &&
             m.selected == v.original && m.service in setOf("running","stopped") &&
             v.catalogOnly == !VideoRank.reusable(s,m) && v.queue == VideoRank.manualCandidates(s,m)
     }
@@ -173,7 +188,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         recoveryTried = false
         stopping = ""
         paused = false
-        store(v, begin = true)
+        store(v.copy(startedBoot=bootStamp), begin = true)
         changed(false)
     }
 

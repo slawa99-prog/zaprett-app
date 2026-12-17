@@ -257,11 +257,21 @@ if '--same' in sys.argv:
     assert 'versionCode=19 ' in sh('dumpsys','package',PKG)
     screenshot('same-1213.png')
     key('HOME')
+    sh('am','kill',PKG)
+    stale='<map><string name="armed">old-request</string></map>'
+    checkpoint='shared_prefs/video_tournament.xml'
+    priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
     assert 'versionCode=26 ' in sh('dumpsys','package',PKG)
+    time.sleep(5)
+    assert not sh('pidof',PKG,check=False).strip()
+    assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
+    assert data('qa-selection')==data('qa-live')=='2alt4'
+    note('Before first launch: no app process, no command and no edits to 2alt4 or the legacy queue.')
     launch()
     until(lambda:any('2alt4' in n.get('text','') for n in screen()),24,'Upgrade lost 2alt4')
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
+    assert 'old-request' not in priv('cat',checkpoint)
     screenshot('same-143.png')
     note('Android package upgrade 1.2.13 -> 1.4.3, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:

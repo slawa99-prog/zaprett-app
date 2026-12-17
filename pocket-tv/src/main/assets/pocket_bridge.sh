@@ -512,6 +512,10 @@ tv_net_report() (
         off) pd=off ;; opportunistic) pd=auto ;; hostname) pd=strict ;; *) pd='?' ;;
     esac
     printf 'DNSCrypt %s loopback5253(udp/tcp)=%s/%s privateDNS=%s\n' "$dns" "$(listener udp 07)" "$(listener tcp 0A)" "$pd"
+    case "$(value /proc/sys/net/ipv4/tcp_timestamps)" in
+        0) ts=off ;; 1) ts=on ;; 2) ts=on-no-offset ;; *) ts='?' ;;
+    esac
+    printf 'TCP timestamps: %s\n' "$ts"
     q=/proc/net/netfilter/nfnetlink_queue
     if [ ! -r "$q" ] || ! timeout -s KILL 1 awk '
         $1=="200" && NF>=8 && $3 $6 $7 $8 ~ /^[0-9]+$/ {

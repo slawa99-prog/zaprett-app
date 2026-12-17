@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoScoreTest {
+    @Test fun historyCannotCountAsALiveCheckOnAnotherBootOrConnection() {
+        val old = VideoRun("r","cat","s",true,listOf("s"),103L)
+        assertFalse(old.currentFor(4,103))
+        val current = old.copy(startedBoot=4)
+        assertTrue(current.currentFor(4,103))
+        assertFalse(current.currentFor(5,103))
+        assertFalse(current.currentFor(4,104))
+        assertFalse(current.currentFor(4,0))
+        assertFalse(current.copy(network=0).currentFor(4,0))
+    }
     private fun rows(size: Int, vararg passes: Pair<Int,Long>): List<VideoMark> {
         val times = passes.toMap()
         return (1..size).map { i -> times[i]?.let { VideoMark("n$i","pass",it) } ?: VideoMark("n$i","timeout") }

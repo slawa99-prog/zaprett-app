@@ -1,4 +1,5 @@
-"""Real Android package replacement; do not start 1.4.3, send the broadcast or force its job."""
+"""Confirm passive replacement on AOSP before deliberately opening the QA build."""
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -47,37 +48,57 @@ def old_install():
     shell('am', 'start', '-W', '-n', PKG+'/.MainActivity')
     shell('input', 'keyevent', 'KEYCODE_HOME')
     shell('am', 'kill', PKG)  # force-stop would intentionally suppress background work.
-    priv('sh', '-c', 'mkdir -p files; echo ALT12 > files/qa-selected; echo off > files/qa-mode')
+    priv('sh', '-c', 'mkdir -p files; echo 2alt4 > files/qa-selected; echo off > files/qa-mode; : > files/qa-upgrade-events')
+
+
+def starts():
+    # Event log includes short-lived process starts missed by pidof polling.
+    output = adb('logcat', '-b', 'events', '-d', '-v', 'threadtime', '-s', 'am_proc_start:I')
+    return {line for line in output.splitlines() if ',' + PKG in line}
 
 
 def replaced(apk):
+    aapt = sorted((Path(os.environ['ANDROID_HOME'])/'build-tools').glob('*/aapt'))[-1]
+    manifest = subprocess.check_output([aapt,'dump','xmltree',apk,'AndroidManifest.xml'], text=True)
+    for token in ('PocketReplacedReceiver', 'MY_PACKAGE_REPLACED', 'FastStartJob', 'RECEIVE_BOOT_COMPLETED'):
+        assert token not in manifest, token
+    before = prefs()
+    known = starts()
     assert 'Success' in adb('install', '-r', apk)
     assert 'versionCode=26 ' in shell('dumpsys', 'package', PKG)
-    deadline = time.monotonic() + 90
-    while time.monotonic() < deadline:
-        data = prefs()
-        if data.get('fast_start_last', '').startswith('После обновления APK'):
-            break
+    for _ in range(10):
         time.sleep(1)
-    else:
-        raise AssertionError('No automatic result from real package replacement; '+str(prefs())+
-                             '\n'+shell('cmd', 'jobscheduler', 'get-job-state', PKG, str(0x535650), check=False))
+        assert not shell('pidof', PKG, PKG+':videoprobe', check=False).strip(), 'Unexpected SV Pocket process'
+    launched = starts() - known
+    assert not launched, launched
     resumed = [x for x in shell('dumpsys', 'activity', 'activities').splitlines()
                if 'mResumedActivity' in x or 'topResumedActivity' in x]
     assert resumed and PKG not in '\n'.join(resumed), resumed
-    assert priv('cat', 'files/qa-selected').strip() == 'ALT12'
-    assert data['fast_job_attempts'] == '1', data
-    return data['fast_start_last']
+    assert priv('cat', 'files/qa-selected').strip() == '2alt4'
+    assert priv('cat', 'files/qa-mode').strip() == 'off'
+    assert not priv('cat', 'files/qa-upgrade-events').strip()
+    assert prefs() == before, (before,prefs())
 
 
 REPORT.write_text('')
 old_install()
-result = replaced(CURRENT)  # No grant for the production app on this AOSP emulator.
-assert 'не применён' in result or 'нет активного модуля' in result, result
-note('Shipped variant: real 1.4.2 → 1.4.3 replacement; closed app ran once, handled unavailable root/module, retained data.')
+replaced(CURRENT)
+note('Shipped 1.4.2 → 1.4.3 replacement. No receiver, job service, boot permission, process start or foreground launch. Data retained.')
 old_install()
-result = replaced(QA)
-assert result == 'После обновления APK — включён', result
+replaced(QA)
+note('QA 1.4.2 → 1.4.3 replacement. No process or module queries while closed. Fast start remained off and 2alt4 unchanged.')
+shell('am', 'start', '-W', '-n', PKG+'/.MainActivity')
+deadline = time.monotonic() + 30
+while time.monotonic() < deadline:
+    if prefs().get('fast_start_foreground') == 'При открытом SV Pocket — включён':
+        break
+    time.sleep(.5)
+else:
+    raise AssertionError((prefs(),priv('cat','files/qa-upgrade-events')))
+events = priv('cat','files/qa-upgrade-events').splitlines()
+assert events[:3] == ['process','inspect off','fast'] and events.count('fast') == 1, events
+assert not any(e.startswith('unexpected') for e in events), events
+assert priv('cat', 'files/qa-selected').strip() == '2alt4'
 assert priv('cat', 'files/qa-mode').strip() == 'on'
-note('Grant fixture: real 1.4.2 → 1.4.3 replacement enabled fast mode without opening the new UI or forcing a job.')
+note('Explicit UI launch, normal status read, boot-enabled module with fast start off. Foreground reconciliation enabled it once. '+str(events))
 adb('uninstall', PKG)

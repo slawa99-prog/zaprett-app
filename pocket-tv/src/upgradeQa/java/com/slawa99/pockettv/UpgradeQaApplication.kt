@@ -2,8 +2,7 @@ package com.slawa99.pockettv
 
 import java.io.File
 
-// Only present in upgradeQa. Provide the Magisk boundary for an unattended APK
-// replacement on AOSP. Receiver, job, preferences and process lifecycle are real.
+// Only present in upgradeQa. Package replacement and process lifecycle are real.
 class UpgradeQaApplication : PocketApplication() {
     override fun checkCovers(network: android.net.Network, clip: Int, finalCheck: Boolean): String? {
         if (File(filesDir,"qa-real-player").exists()) return super.checkCovers(network,clip,finalCheck)
@@ -31,11 +30,28 @@ class UpgradeQaApplication : PocketApplication() {
         }
     }
     override fun onCreate() {
+        val mode = File(filesDir, "qa-mode")
+        val events = File(filesDir, "qa-upgrade-events")
+        if (mode.exists()) events.appendText("process\n")
         backendFactory = { ctx ->
             if (File(ctx.filesDir,"qa-video-fixture").exists()) QaVideoBackend(ctx.filesDir)
-            else object : PocketBackend by RootBackend(ctx) {
+            else object : PocketBackend {
+                override fun inspect(): ModuleInfo {
+                    val selected = File(ctx.filesDir, "qa-selected").readText().trim()
+                    val start = mode.readText().trim()
+                    events.appendText("inspect $start\n")
+                    return ModuleInfo("v74-sv1","running",selected,listOf(selected),true,
+                        bootEnabled=true,versionCode=74,catalogId="qa-upgrade",fastStart=start)
+                }
+                override fun poll() = TestSnapshot()
+                override fun command(command: String, argument: String): String {
+                    events.appendText("unexpected $command\n")
+                    error("Unexpected mutation during upgrade")
+                }
+                override fun launch(profile: String) = error("Unexpected network test")
+                override fun log() = ""
                 override fun ensureAutomaticFastStart(): FastStartResult {
-                    val mode = File(ctx.filesDir, "qa-mode")
+                    events.appendText("fast\n")
                     return when (mode.readText().trim()) {
                         "on" -> FastStartResult.ALREADY_ON
                         "off" -> { mode.writeText("on"); FastStartResult.APPLIED }

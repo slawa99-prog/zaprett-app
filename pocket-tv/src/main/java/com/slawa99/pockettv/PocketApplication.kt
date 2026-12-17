@@ -7,7 +7,6 @@ import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import java.net.URL
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
@@ -359,8 +358,7 @@ open class PocketApplication : Application() {
         var detail = ""
         val result = try { backend.ensureAutomaticFastStart() }
             catch (e: Exception) { detail = ": " + (e.message ?: "нет ответа"); FastStartResult.FAILED }
-        // Synchronous on the serial worker: the background process can die just after jobFinished.
-        prefs.edit().putString("fast_start_last", "$source — ${result.label}$detail").commit()
+        prefs.edit().putString("fast_start_foreground", "$source — ${result.label}$detail").commit()
         if (result == FastStartResult.APPLIED || result == FastStartResult.ALREADY_ON) main.post {
             if (connected && automaticFastStart && module.fastStart == "off") {
                 module = module.copy(fastStart = "on"); notifyChanged()
@@ -369,33 +367,15 @@ open class PocketApplication : Application() {
         return result
     }
 
-    internal fun afterReplacement(stamp: Long, active: AtomicBoolean, finish: (Boolean) -> Unit) {
-        worker.execute {
-            var retry = false
-            try {
-                if (active.get() && automaticFastStart) {
-                    val previous = if (prefs.getLong("fast_job_stamp", -1L) == stamp)
-                        prefs.getInt("fast_job_attempts", 0) else 0
-                    if (previous < FastStartJob.MAX_ATTEMPTS) {
-                        val attempt = previous + 1
-                        prefs.edit().putLong("fast_job_stamp", stamp).putInt("fast_job_attempts", attempt).commit()
-                        retry = ensureFastStart("После обновления APK") == FastStartResult.DEFERRED &&
-                            attempt < FastStartJob.MAX_ATTEMPTS
-                    }
-                }
-            } finally { main.post { finish(retry) } }
-        }
-    }
-
     private fun reconcileFastStart(m: ModuleInfo, test: TestSnapshot, u: ModuleUpdateState) {
-        if (!automaticFastStart || foregroundFastCheck || !m.bootEnabled || m.fastStart != "off" ||
+        if (listeners.isEmpty() || !automaticFastStart || foregroundFastCheck || !m.bootEnabled || m.fastStart != "off" ||
             test.active || u.blocksChanges || updateRequested) return
         foregroundFastCheck = true
         // Publish the ordinary status immediately; migration never blocks initial screen rendering.
         worker.execute {
             try {
-                if (ensureFastStart("При открытом SV Pocket") == FastStartResult.DEFERRED)
-                    main.post { FastStartJob.schedule(this) }
+                // Busy modules are retried on the next foreground refresh only.
+                ensureFastStart("При открытом SV Pocket")
             } finally { main.post { foregroundFastCheck = false } }
         }
     }
@@ -665,6 +645,6 @@ open class PocketApplication : Application() {
             finally { main.post { busy = ""; if (updateOperation) updateRequested = false; notifyChanged(); finished() } }
         }
     }
-    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nYouTube TV · режим TCP: $tvTcp\nСессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; ${prefs.getString("fast_start_last", "автопроверка ещё не выполнялась")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
+    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nYouTube TV · режим TCP: $tvTcp\nСессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nРезультат относится к этой загрузке и сети: ${video.run?.currentFor(video.bootStamp,videoNetwork()) == true}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; модуль ${module.fastStart} · ${prefs.getString("fast_start_foreground", "после замены APK фонового запуска нет")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
     fun serviceLabel(status: String) = when (status) { "running" -> "включён"; "stopped" -> "выключен"; "degraded" -> "нужен перезапуск"; else -> "состояние неизвестно" }
 }

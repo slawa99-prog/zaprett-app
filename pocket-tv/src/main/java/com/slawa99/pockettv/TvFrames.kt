@@ -42,6 +42,8 @@ internal sealed class TvFrames(val label: String) {
         private var total = 0
         private val ms = 1_000_000L
         private val gap = 500 * ms
+        var outputMoving = false
+            private set
 
         fun newLayer() {
             reset()
@@ -52,14 +54,25 @@ internal sealed class TvFrames(val label: String) {
         // actual frame gap. Freshness refers to the instant the ring was read.
         // Never loosen the limit for gaps *between* frames or count a replay.
         fun sample(stamps: List<Long>, elapsed: Long, nano: Long, deliveryMs: Long) {
+            outputMoving = false
             val captured = nano - deliveryMs * ms
             val fresh = stamps.asSequence().filter {
-                it > last && it <= nano && nano - it <= minOf(elapsed, 3500L) * ms
+                it > last && it <= nano && nano - it <= minOf(elapsed, 4100L + deliveryMs) * ms
             }.distinct().sorted().toList()
             if (fresh.isEmpty() || captured - fresh.last() > gap) {
                 if (moving && captured - last > gap) reset()
                 return
             }
+            // A 127-entry presentation ring can roll over between reads
+            // on a 60 fps TV. A full ring is not proof of the missing time.
+            // Only let a separate hardware counter keep its own window if the
+            // visible part has continuous output and fills the entire ring.
+            val startOfBatch = fresh.first()
+            val continued = moving && startOfBatch - last <= gap
+            val completeRing = fresh.size >= 126 && fresh.last() - startOfBatch >= 1000 * ms
+            outputMoving = (continued || completeRing) && fresh.size >= 3 &&
+                fresh.zipWithNext().all { (a,b) -> b - a <= gap } &&
+                (fresh.size - 1) * 1000L * ms >= 10 * (fresh.last() - startOfBatch)
             for (frame in fresh) {
                 if (moving && frame - last > gap) reset()
                 last = frame
@@ -72,14 +85,14 @@ internal sealed class TvFrames(val label: String) {
                 }
             }
             if (!moving) {
-                if (elapsed <= 0 || fresh.size < 3) return
-                start = elapsed
+                if (elapsed <= deliveryMs || fresh.size < 3) return
+                start = elapsed - deliveryMs
                 first = last
                 total = 0
                 cadenceAt = last
                 count = 0
             }
-            duration = minOf(elapsed - start,(last - first) / ms)
+            duration = minOf(elapsed - deliveryMs - start,(last - first) / ms)
             if (duration >= 20_000 && total < 200) reset()
         }
     }
@@ -95,12 +108,13 @@ internal sealed class TvFrames(val label: String) {
             at = -1
         }
 
-        fun sample(value: Long, captured: Long, elapsed: Long) {
+        fun sample(value: Long, captured: Long, elapsed: Long, timed: Boolean = false) {
             val dt = captured - at
             val delta = value - previous
             // A single large burst, decoder reset, repeated sample or long
             // sampling outage cannot buy playback time. Both clips exceed 10 fps.
-            if (previous < 0 || value < 0 || dt !in 180L..2500L ||
+            val maxSpan = if (timed) 4000L else 2500L
+            if (previous < 0 || value < 0 || dt !in 180L..maxSpan ||
                 delta < 3 || delta * 1000 !in (10 * dt)..(100 * dt)) {
                 reset()
             } else {

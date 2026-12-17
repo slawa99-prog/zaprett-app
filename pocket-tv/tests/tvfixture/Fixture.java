@@ -77,8 +77,14 @@ public final class Fixture extends Activity implements SurfaceHolder.Callback {
         String title = primary ? "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film" :
                 "YouTube Developers Live: Embedded Web Player Customization";
         frozen = new File(getFilesDir(), "freeze").exists();
-        event("launch " + id + " " + startPosition + (frozen ? " frozen" : " moving"));
+        boolean noSession = primary && startPosition < 86000L &&
+                new File(getFilesDir(), "no-session-first-two").exists();
+        event("launch " + id + " " + startPosition + (noSession ? " waiting" : frozen ? " frozen" : " moving"));
         write("frames", "", false);
+        if (noSession) {
+            count = 0;
+            return;
+        }
         session = new MediaSession(this, "TV fixture");
         session.setMetadata(new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, id)

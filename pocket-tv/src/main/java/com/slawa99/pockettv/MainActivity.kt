@@ -791,7 +791,7 @@ class MainActivity : Activity() {
         section("Если YouTube не работает", "Нажмите «Исправить YouTube» на главной. Проверим интернет, обход и видео. Если текущая стратегия подходит, менять её не будем.\n\nЕсли ролики не идут только в гостевом режиме, попробуйте войти в YouTube или открыть SmartTube. Смена стратегии может не помочь.")
         section("Как проходит подбор", "Проверку сети можно свернуть. Она может занять несколько часов. Если нужен только видеотест, выберите «Подбор» → «Только видеотест».\n\n$playbackNotice")
         section("Как выбираем стратегию", "Для зачёта нужны две обложки и 20 секунд видео без пауз. Когда подойдут ${VideoRank.MIN_PASSES} стратегий, закончим группу и перепроверим лучшую. Выше окажутся варианты без подгрузок и с быстрым стартом. При нехватке результатов вернём прежние настройки.")
-        section("Как читать результаты", "Сеть и видео проверяются отдельно. «Без замера» означает, что приставка не передала достаточно данных о кадрах. Такая стратегия остаётся без оценки. Кнопка OK открывает подробности стратегии, а стрелка вправо возвращает к началу списка. Если сменился провайдер, повторите подбор.")
+        section("Как читать результаты", "Сеть и видео проверяются отдельно. На запуск YouTube даём до 35 секунд. Если запуск или 20 секунд непрерывного видео подтвердить не удалось, в строке стратегии будет указана причина. Кнопка OK открывает подробности стратегии, а стрелка вправо возвращает к началу списка. Если сменился провайдер, повторите подбор.")
         section("Модуль и обновления", "Приложение читает каталог установленного модуля Pocket. Команды проверены с версиями 71–74. Обновление доступно в настройках и устанавливается после подтверждения. Для завершения перезагрузите приставку. Автозапуском управляет Magisk.\n\nSV Pocket — независимое приложение для Android TV.")
         scrolling(content, body).apply {
             tag = "about_scroll"; isFocusable = true; isFocusableInTouchMode = true
@@ -921,8 +921,8 @@ class MainActivity : Activity() {
                         passed != null && run?.currentFor(app.video.bootStamp, videoNetwork()) != true -> "Видео и обложки · прошлый тест"
                         passed != null -> "${run?.playerLabel.orEmpty()}  ·  20 с подряд  ·  Обложки 2/2"
                         vr?.needsFreshVideo == true -> "Для проверки обложек запустите видеотест"
-                        run?.rows?.any { it.name == m.selected && it.status == "unmeasured" } == true ->
-                            "Для этой стратегии пока нет замера видео"
+                        run?.rows?.any { it.name == m.selected && it.noScore } == true ->
+                            run.rows.first { it.name == m.selected }.description()
                         run?.rows?.any { it.name == m.selected } == true -> "Видеотест не подтвердил воспроизведение"
                         else -> "Выберите приложение для просмотра"
                     }
@@ -1071,7 +1071,7 @@ class MainActivity : Activity() {
             progressCount?.text = when {
                 run != null && run.queue.isNotEmpty() ->
                     (if (run.catalogOnly) "" else "Сеть  ${s.completed}/${s.total}     ·     ") +
-                        (if (run.unmeasured > 0) "Попыток  ${run.rows.size}   ·   Без замера  ${run.unmeasured}   ·   "
+                        (if (run.unmeasured > 0) "Попыток  ${run.rows.size}   ·   Без оценки  ${run.unmeasured}   ·   "
                             else "Проверено видео  ${run.rows.size}    ·    ") + "Подошло  ${run.passCount}" +
                         if (videoBusy && !run.repair && run.passCount<VideoRank.MIN_PASSES) " из ${VideoRank.MIN_PASSES}" else ""
                 s.id.isEmpty() -> if (m.strategies.isEmpty()) "Каталог пока недоступен" else "Стратегий в каталоге  ${m.strategies.size}"

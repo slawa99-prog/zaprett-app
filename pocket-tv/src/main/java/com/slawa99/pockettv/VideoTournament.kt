@@ -30,15 +30,22 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     // Present the actionable reason without rewriting the saved queue.
     val legacyFrameGap get() = phase == "stopped" && rows.isEmpty() && !nativeTv && !webOnly &&
         tvNote.startsWith("YouTube · нет свежих кадров") && message.contains("Проверьте вход в профиль")
-    val summaryMessage get() = if (legacyFrameGap)
-        "В прошлой проверке не удалось измерить видео. Запустите «Только видеотест»." else message
+    val summaryMessage get() = when {
+        legacyFrameGap -> "В прошлой проверке не удалось измерить видео. Запустите «Только видеотест»."
+        phase == "stopped" && rows.any { it.missingStart } &&
+            message.startsWith("Приставка не передаёт стабильные данные") ->
+            "Прошлая проверка не завершена. Повторите только видеотест."
+        else -> message
+    }
     val passCount by lazy { rows.count { it.passed } }
-    val unmeasured by lazy { rows.count { it.status == "unmeasured" } }
+    val unmeasured by lazy { rows.count { it.noScore } }
+    val noStarts by lazy { rows.count { it.missingStart } }
     // A missing measurement belongs to the player, not to the strategy.
     // Skip isolated gaps but never run the whole catalog blind.
     val lostMeasurements get() = nativeTv && !repair && (
-        rows.takeLast(3).count { it.status == "unmeasured" } == 3 ||
-        (passCount == 0 && unmeasured >= 5))
+        rows.takeLast(3).count { it.status == "unmeasured" && !it.missingStart } == 3 ||
+        rows.takeLast(VideoRank.GROUP).count { it.noScore } == VideoRank.GROUP ||
+        (passCount == 0 && unmeasured >= VideoRank.GROUP))
 
     // A prior app may have counted a player-only run with broken thumbnails.
     // The full network snapshot remains reusable, but these marks cannot win.
@@ -54,7 +61,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
         // Only a whole first group with playback failures can trigger this retry.
         // Never mix successful measurements from two clips in the same ranking.
         if (!repair && clip == 0 && updated.size == VideoRank.GROUP &&
-            updated.all { it.status == "stall" || it.status == "timeout" || it.status == "player_error" }) {
+            updated.all { it.status in setOf("stall","timeout","player_error","no_start") }) {
             return copy(phase="ready", token="", clip=1, rows=emptyList(),
                 message="Пять неудачных попыток. Проверим эту группу на резервном ролике.")
         }
@@ -69,6 +76,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
         }
         append("$phase · проверено ${rows.size}/${queue.size} · $outcome $passCount")
         if (unmeasured > 0) append(" · без замера $unmeasured")
+        if (noStarts > 0) append(" · запуск не подтверждён $noStarts")
         if (tvNote.isNotEmpty()) append(" · $tvNote")
         if (needsFreshVideo) append(" · старый тест без проверки обложек")
         if (clip == 1) append(if (firstClipError.isEmpty()) " · резервный ролик после пяти неудачных попыток" else " · резервный ролик после отказа плеера")
@@ -128,7 +136,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
                 decoded.queue.distinct().size != decoded.queue.size ||
                 decoded.rows.withIndex().any { (index, row) ->
                     row.name != decoded.queue[index] || when (row.status) {
-                        "unmeasured" -> !decoded.nativeTv || decoded.repair || row.startMs != 0L
+                        "unmeasured","no_start","partial" -> !decoded.nativeTv || decoded.repair || row.startMs != 0L
                         else -> !row.passed &&
                             row.status !in setOf("no_service","timeout","stall","player_error","no_cover","post_failed","rejected")
                     }
@@ -326,7 +334,13 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
             return
         }
         if (v.lostMeasurements && v.passCount < VideoRank.MIN_PASSES) {
-            stop("Приставка не передаёт стабильные данные о кадрах YouTube.",false)
+            val why = when {
+                v.noStarts == v.unmeasured -> "YouTube не подтвердил запуск роликов."
+                v.noStarts > 0 || v.rows.any { it.status=="partial" } ->
+                    "Не удалось подтвердить 20 секунд видео подряд."
+                else -> "Приставка не передаёт стабильные данные о кадрах YouTube."
+            }
+            stop(why,false)
             return
         }
         // A common image failure should not consume the entire catalog.
@@ -442,8 +456,9 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
             stop("Плеер изменился. Для сравнения нужен один и тот же плеер.",false)
             return
         }
-        if (status=="uncertain") {
-            val attempt=active.copy(nativeTv=nativeTv,tvNote=reason.take(155))
+        if (status=="uncertain" || status=="no_start" || status=="partial") {
+            val outcome = if (status=="uncertain") "unmeasured" else status
+            val attempt=active.copy(nativeTv=nativeTv,tvNote=reason.take(160))
             when {
                 // A missing second clip is not a reason to commit or reject the winner.
                 nativeTv && active.confirming && active.confirmClip != active.clip -> {
@@ -453,11 +468,12 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 }
                 nativeTv && !active.repair && !active.confirming && active.owned.isNotBlank() -> {
                     store(attempt)
-                    record(VideoMark(active.owned,"unmeasured",detail=reason.take(180)))
+                    record(VideoMark(active.owned,outcome,detail=reason.take(260)))
                 }
                 else -> {
                     store(attempt)
-                    stop("Не удалось измерить воспроизведение в YouTube. Стратегия без оценки.",false)
+                    val why = VideoMark(active.owned,outcome,detail=reason).description()
+                    stop("$why.",false)
                 }
             }
             return
@@ -465,7 +481,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         val v=active.copy(nativeTv=nativeTv,webOnly=!nativeTv,tvNote=active.tvNote.ifBlank { note.take(155) })
         if (v != active) store(v)
         val name = if (v.observeOnly) v.original else v.owned
-        val mark = VideoMark(name,status,start,reason.take(180),stableMs,resets)
+        val mark = VideoMark(name,status,start,reason.take(260),stableMs,resets)
         if (status=="pass" && (!mark.passed || covers != 2)) {
             stop("Неполный результат проверки видео и обложек.",false)
             return

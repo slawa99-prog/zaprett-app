@@ -79,7 +79,12 @@ class TvMeterTest {
                 }
                 meter.at(t,sample)
             }
-            assertEquals("unknown",meter.at(18_000))
+            if (blocked=="noSession") {
+                val missing = TvSample("com.google.android.youtube.tv")
+                for(i in 18..35) assertNull(meter.at(i*1000L,missing))
+                assertEquals("unknown",meter.at(36_000,missing))
+                assertTrue(meter.noLaunch)
+            } else assertEquals(blocked,"unknown",meter.at(18_000))
             assertEquals(blocked,blocked=="unsupported",meter.unsupported)
         }
     }
@@ -230,5 +235,88 @@ class TvMeterTest {
         }
         assertTrue(meter.seconds<10)
         assertTrue(meter.resets>=2)
+    }
+
+    @Test fun startupWaitsForYoutubeEvenWhenNoMediaSessionAppearsForSixteenSeconds() {
+        for (start in listOf(18000L,27000L,34000L)) {
+            val m=TvMeter(began,0)
+            val missing=TvSample("com.google.android.youtube.tv")
+            for(t in 1000L until start step 1000L) assertNull(m.at(t,missing))
+            for(t in start until start+20000L step 1000L) assertNull(m.at(t))
+            assertEquals("pass",m.at(start+20000L))
+            assertFalse(m.noLaunch)
+            assertFalse(m.unsupported)
+        }
+    }
+
+    @Test fun timedSamplesSurviveSlowReadsOnBothThirtyAndSixtyFpsTvs() {
+        // Delayed launch, a 3294 ms measurement interval and a 1417 ms
+        // reply. A 60 fps ring only contains ~2.1 s, so an independent
+        // moving output counter is required when the ring rolls over.
+        for (fps in listOf(30,60)) {
+            val m=TvMeter(began,0)
+            for(i in 1..6) assertNull(m.at(2000L*i,TvSample("com.google.android.youtube.tv")))
+            var t=12000L
+            for(i in 1..15) {
+                t+=if(i%4==0)3294L else 1640L
+                val lag=if(i%3==0)1417L else 390L
+                val frames=(0..126).map { clock(t) - it*1_000_000_000L/fps }
+                val sample=video(t).copy(frames=frames, capturedMs=began+t,
+                    hardware=if(fps==60) TvHardware(composer=t*fps/1000) else null)
+                val result=m.at(t+lag,sample)
+                if(t<33640L) assertNull(result)
+            }
+            assertEquals(m.report(),20,m.seconds)
+            assertTrue(m.report().contains("ответ 1417 мс"))
+            assertTrue(m.report().contains(if(fps==60)"AM-VC" else "SF"))
+        }
+    }
+
+    @Test fun aCounterCannotConcealFrozenOrMissingPresentationHistory() {
+        for(kind in listOf("stall","single","sparse","truncated","long","late")) {
+            val m=TvMeter(began,0)
+            var t=0L
+            for(i in 1..16) {
+                t+=if(i!=8) 1500L else if(kind=="long")4600L else 3294L
+                val frames=(0..126).map { clock(t) - it*1_000_000_000L/60 }
+                val visible=if(i!=8)frames else when(kind) {
+                    "stall"-> emptyList()
+                    "single"-> frames.take(1)
+                    "sparse"-> (0..5).map{clock(t-it*200L)}
+                    "truncated"->frames.take(52)
+                    else->frames
+                }
+                val count=t*60/1000
+                val sample=video(t).copy(frames=visible,
+                    capturedMs=began+t-(if(kind=="late" && i==8)2600L else 0L),
+                    hardware=TvHardware(composer=count,decoded=count))
+                assertNotEquals(kind,"pass",m.at(t,sample))
+            }
+        }
+    }
+
+    @Test fun aPartialAttemptNeverScoresOnElapsedTimeAlone() {
+        val m=TvMeter(began,0)
+        for(i in 1..18) assertNull(m.at(i*1000L))
+        for(i in 19..37) assertNotEquals("pass",m.at(i*1000L,video(18000L)))
+        assertEquals(17,m.observedSeconds)
+        assertFalse(m.noLaunch)
+    }
+
+    @Test fun oneMissedSessionNeedsTheEntireIntervalOnTheSameSurface() {
+        for (whole in listOf(true,false)){
+            val m=TvMeter(began,0)
+            for (i in 1..21) {
+                val t=i*1000L
+                val live=video(t)
+                val sample=when {
+                    i==10 -> live.copy(session=false)
+                    !whole && i==11 -> live.copy(frames=live.frames.take(4))
+                    else -> live
+                }
+                m.at(t,sample)
+            }
+            assertEquals(whole,m.seconds==20)
+        }
     }
 }

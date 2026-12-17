@@ -171,7 +171,7 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
             "try" -> {
                 val available = when {
                     File(dir,"qa-exhaust").exists() -> emptyList()
-                    series -> seriesNames.take(6)
+                    series -> seriesNames.take(8)
                     photo -> listOf(photoNames.first())
                     !sid.exists() -> listOf("BASE")
                     File(dir,"qa-real-player").exists() -> listOf("B-slow")

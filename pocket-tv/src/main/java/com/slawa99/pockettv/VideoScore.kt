@@ -4,10 +4,24 @@ internal data class VideoMark(val name: String, val status: String, val startMs:
     val stableMs: Long = startMs, val resets: Int = 0) {
     val passed get() = status == "pass" && startMs in 1..VideoMeter.START_MS &&
         stableMs in startMs..(VideoMeter.LIMIT_MS - 20_000) && resets >= 0
+    // Older builds stored all three outcomes as "unmeasured". Only
+    // relabel them for display. Do not change the stored score or queue.
+    val missingStart get() = status == "no_start" || (status == "unmeasured" &&
+        detail.startsWith("YouTube · нет данных плеера") && "замеры 0/" in detail)
+    val noScore get() = status in setOf("unmeasured","no_start","partial")
+    private fun incomplete(): String {
+        if (missingStart) return "YouTube не подтвердил запуск ролика"
+        val best = detail.substringAfter("лучший отрезок ","").substringBefore(' ').toIntOrNull()
+        return when {
+            best != null && best in 1..19 -> "Подтверждено $best из 20 с подряд · без оценки"
+            status == "partial" -> "Видео началось · 20 с подряд не подтверждены"
+            else -> "Пропущено · нет точного замера YouTube"
+        }
+    }
     fun description() = when (status) {
         "pass" -> "Обложки 2/2 · видео 20 с подряд · устойчивый старт за " + java.lang.String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", stableMs / 1000.0) + " с"
         "no_cover" -> "Видео запустилось, но обложки не загрузились"
-        "unmeasured" -> "Пропущено · нет точного замера YouTube"
+        "no_start", "partial", "unmeasured" -> incomplete()
         "post_failed" -> "Повторная проверка не пройдена"
         "rejected" -> "Вы отметили сбой в YouTube"
         "stall" -> "Видео не прошло 20 секунд подряд"

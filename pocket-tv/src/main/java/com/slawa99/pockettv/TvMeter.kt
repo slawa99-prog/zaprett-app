@@ -20,6 +20,19 @@ internal class TvMeter(val began: Long, val clip: Int) {
     private var best = 0
     private var reason = "ожидание плеера"
     private var lastPoll = began
+    private var lastCapture = -1L
+    private var maxInterval = 0L
+    private var missingPlayer = 0
+    private var sessions = 0
+    private var sparseReads = 0
+    private var longReplies = 0
+    private var unverified = false
+    private var atStartLimit = false
+    // "No start" means we could not see a session during the launch
+    // window. It says nothing about the network or sign-in status.
+    val noLaunch get() = terminal == "unknown" && atStartLimit && startup == 0L &&
+        confirmed == 0 && sessions == 0 && missingPlayer >= 3
+    val observedSeconds get() = best
     private val shown = TvFrames.Timeline("SF")
     private val ready = TvFrames.Timeline("буферы")
     private val composer = TvFrames.Counter("AM-VC")
@@ -71,6 +84,7 @@ internal class TvMeter(val began: Long, val clip: Int) {
     private fun reset() {
         if (source != null) resets++
         source = null
+        unverified = false
         seconds = 0
         stableMs = 0L
         clocks.forEach { it.reset() }
@@ -90,12 +104,22 @@ internal class TvMeter(val began: Long, val clip: Int) {
         if (now < lastPoll || nano <= 0) return finish("unknown", "сбой часов")
         polls++
         slowest = maxOf(slowest,now - lastPoll)
-        if (now - lastPoll > 2500) {
+        val delivery = if (s.capturedMs < 0) 0L else now - s.capturedMs
+        val timed = s.capturedMs >= 0 && delivery in -20L..2000L && s.capturedMs+20 >= began
+        val captured = if (timed) minOf(now,s.capturedMs) else now
+        val interval = if (timed && lastCapture >= 0) captured-lastCapture else now-lastPoll
+        val limit = if (timed && lastCapture >= 0) 4000L else 2500L
+        if (interval > maxInterval) maxInterval = interval
+        if (interval > limit || interval < 0) {
+            sparseReads++
             reset()
             bufferingSince = -1L
         }
         lastPoll = now
-        val elapsed = now - began
+        val elapsed = captured - began
+        if (s.front == YOUTUBE) {
+            if (s.session) sessions++ else missingPlayer++
+        }
         if (s.front.isNotBlank() && s.front != YOUTUBE) return finish("pause", "открыт другой экран")
 
         // Only a sustained BUFFERING state belonging to this specific launch
@@ -122,8 +146,15 @@ internal class TvMeter(val began: Long, val clip: Int) {
             return finish("stall", "долгая буферизация после старта")
         if (startup == 0L && elapsed > VideoMeter.START_MS && buffering && now - bufferingSince >= 20_000)
             return finish("timeout", "долгая буферизация до старта")
-        if (elapsed > VideoMeter.LIMIT_MS || startup == 0L && elapsed > VideoMeter.START_MS)
-            return finish("unknown", reason)
+        if (elapsed > VideoMeter.LIMIT_MS || startup == 0L && elapsed > VideoMeter.START_MS) {
+            atStartLimit = startup == 0L
+            val end = when {
+                atStartLimit && sessions == 0 && missingPlayer >= 3 -> "запуск не подтверждён за 35 с"
+                best > 0 -> "не набрано 20 с подряд"
+                else -> reason
+            }
+            return finish("unknown", end)
+        }
 
         val problem = when {
             s.front.isEmpty() -> "нет данных об активном окне"
@@ -140,12 +171,24 @@ internal class TvMeter(val began: Long, val clip: Int) {
             if (!current && startup > 0 && !s.ad && s.session && s.playing &&
                 s.mediaId.isNotBlank() && s.mediaId != CoverProbe.ids.getOrNull(clip))
                 return finish("pause", "открыт другой ролик")
+            // Allow one incomplete media_session dump only if the next
+            // snapshot of the same layer proves the entire frame interval.
+            // Never score, advance the clock or use hardware alone while blind.
+            if (!unverified && !s.session && s.front == YOUTUBE && !s.ad && !s.error &&
+                    !s.buffering && shown.moving && layer.isNotBlank() && layer == s.layer) {
+                unverified = true
+                reason = problem
+                return null
+            }
             reset()
             reason = problem
             if (buffering || s.ad) {
                 missingSince = -1L
                 return null
             }
+            // YouTube often has no active MediaSession until the first frame.
+            // Give it the same full startup budget as explicit buffering.
+            if (startup == 0L && (!s.session || current && !s.playing)) return null
             return missing(now)
         }
 
@@ -172,17 +215,24 @@ internal class TvMeter(val began: Long, val clip: Int) {
             }
         }
 
-        val delivery = if (s.capturedMs < 0) 0L else now - s.capturedMs
-        if (delivery !in -20L..2000L || s.capturedMs >= 0 && s.capturedMs + 20 < began) {
+        if (s.capturedMs >= 0 && !timed) {
+            longReplies++
             reset()
             reason = "задержка измерения"
             return missing(now)
         }
         maxDelivery = maxOf(maxDelivery,delivery)
-        val captured = now - delivery.coerceAtLeast(0)
+        lastCapture = if (timed) captured else -1L
         if (s.frames.isNotEmpty()) received++
-        shown.sample(s.frames,elapsed,nano,delivery.coerceAtLeast(0))
-        ready.sample(s.readyFrames,elapsed,nano,delivery.coerceAtLeast(0))
+        val lag = delivery.coerceAtLeast(0)
+        // The frame ages use nanoTime at receipt. Startup and the measured
+        // window use the boot timestamp taken *at capture*, not su delivery.
+        shown.sample(s.frames,now-began,nano,lag)
+        ready.sample(s.readyFrames,now-began,nano,lag)
+        if (unverified) {
+            unverified = false
+            clocks.drop(1).forEach { it.reset() }
+        }
 
         val h = s.hardware
         if (h != null) hardwareReads++
@@ -191,15 +241,23 @@ internal class TvMeter(val began: Long, val clip: Int) {
         val pip = h?.pip ?: -1L
         val primary = h?.takeUnless { pip >= 0 && previousPip >= 0 && previousPip != pip }
         previousPip = pip
-        composer.sample(primary?.composer ?: -1, captured, elapsed)
-        display.sample(primary?.display ?: -1, captured, elapsed)
-        output.sample(primary?.newFrames ?: -1, captured, elapsed)
-        decoder.sample(primary?.decoded ?: -1, captured, elapsed)
+        // A 3 s read delay alone is not a pause. Each output counter must
+        // prove its own 20 s, and cannot override a visible SF freeze.
+        if (displaySeen && !shown.outputMoving) {
+            composer.reset()
+            display.reset()
+            output.reset()
+        }
+        composer.sample(primary?.composer ?: -1, captured, elapsed, timed)
+        display.sample(primary?.display ?: -1, captured, elapsed, timed)
+        output.sample(primary?.newFrames ?: -1, captured, elapsed, timed)
+        decoder.sample(primary?.decoded ?: -1, captured, elapsed, timed)
         // If a valid presentation clock was available, an advancing decoder
         // or producer alone cannot turn a frozen picture into a pass.
         if (shown.duration >= 1000) displaySeen = true
         if (clocks.dropLast(1).any { it.duration >= 1000 }) outputSeen = true
         val eligible = when {
+            displaySeen && timed && shown.outputMoving -> listOf(shown,composer,display,output)
             displaySeen -> listOf(shown)
             outputSeen -> clocks.dropLast(1)
             else -> clocks
@@ -218,7 +276,7 @@ internal class TvMeter(val began: Long, val clip: Int) {
         }
         missingSince = -1L
         stableMs = active.start
-        if (startup == 0L) startup = stableMs
+        if (startup == 0L || stableMs < startup) startup = stableMs
         sourceLabel = active.label
         reason = "идёт видео"
         seconds = (active.duration / 1000).toInt().coerceIn(0,20)
@@ -234,5 +292,5 @@ internal class TvMeter(val began: Long, val clip: Int) {
 
     fun report() = "YouTube · $reason · $sourceLabel · лучший отрезок $best с · сбросов $resets" +
         " · попытка ${(lastPoll - began) / 1000} с · замеры $confirmed/$polls SF $received AM $hardwareReads" +
-        " · шаг $slowest мс · ответ $maxDelivery мс"
+        " · сессий $sessions · шаг $slowest/$maxInterval мс · ответ $maxDelivery мс · разрывов $sparseReads/$longReplies"
 }

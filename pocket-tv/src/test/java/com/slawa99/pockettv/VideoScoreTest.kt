@@ -376,4 +376,26 @@ class VideoScoreTest {
         assertTrue(run.diagnosticText().contains("без замера 1"))
         assertFalse(run.diagnosticText().contains("встроенный тест"))
     }
+
+    @Test fun twoUnconfirmedLaunchesAndSeventeenSecondsAreNotThreeBrokenClocks() {
+        val names=listOf("alt1","2alt2","2alt3","2alt4","2alt5")+(6..300).map{"ALT$it"}
+        val start=VideoRun("id","cat","2alt2",true,names,12L,nativeTv=true)
+        val two=start.withResult(VideoMark("alt1","no_start")).withResult(VideoMark("2alt2","no_start"))
+        val three=two.withResult(VideoMark("2alt3","partial",detail="YouTube · лучший отрезок 17 с · сбросов 4"))
+        assertFalse(three.lostMeasurements)
+        assertFalse(two.withResult(VideoMark("2alt3","unmeasured")).lostMeasurements)
+        assertTrue(three.rows.last().description().contains("17 из 20"))
+        assertEquals("2alt4",three.queue[three.rows.size])
+        assertEquals(0,three.passCount)
+        assertEquals(2,three.noStarts)
+        assertEquals(3,three.unmeasured)
+        assertTrue(VideoRank.winners(three.rows).isEmpty())
+        var failed=start
+        for(i in 0..4) failed=failed.withResult(VideoMark(names[i],"no_start"))
+        assertEquals(1,failed.clip)
+        assertTrue(failed.rows.isEmpty())
+        for(i in 0..4) failed=failed.withResult(VideoMark(names[i],"no_start"))
+        assertTrue(failed.lostMeasurements)
+        assertEquals(0,failed.passCount)
+    }
 }

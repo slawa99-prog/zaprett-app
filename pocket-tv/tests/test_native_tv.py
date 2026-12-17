@@ -175,16 +175,27 @@ class Diagnostics(socketserver.StreamRequestHandler):
         if name == 'probe':
             self.server.snapshots.append(raw)
             if self.server.controlled == 'series':
-                # Stale SF on every launch. The first strategy has no usable
-                # counter at all. For later trials increment the synthetic
-                # primary video counter only when the fixture posted a frame.
+                # The first two launches have no player session. Delay samples on
+                # the third clip past the previous 2500 ms cutoff. On clip four
+                # expose a stale ring only, then use fixture-driven primary counts.
                 if raw.startswith('F ' + TV) and raw.endswith('E ' + TV):
+                    candidate = data(SV, 'qa-live')
+                    if candidate == '2alt3':
+                        self.server.slow += 1
+                        if self.server.slow in (4,8):
+                            time.sleep(1.46)
                     lines = [s for s in raw.splitlines() if s.startswith(('F ', 'S '))]
                     lines.append('L SurfaceView[' + TV + '/.Fixture](BLAST)#84')
-                    lines.append('0 1000 0')
                     frames = [n for n in data(TV, 'frames').splitlines() if n.isdigit()]
-                    count = len(frames) if data(SV, 'qa-live') != 'alt1' else 0
-                    lines.append('H %d - - - 0' % count)
+                    if candidate == '2alt3':
+                        lines.extend('0 ' + n + ' 0' for n in frames[-125:])
+                        lines.append('T ' + shell('cat','/proc/uptime').split()[0])
+                        if self.server.slow in (4,7):
+                            time.sleep(1.37)
+                    else:
+                        lines.append('0 1000 0')
+                        count = len(frames) if candidate != '2alt4' else 0
+                        lines.append('H %d - - - 0' % count)
                     lines.append('E ' + TV)
                     raw = '\n'.join(lines)
             elif self.server.controlled:
@@ -223,6 +234,20 @@ def start_case(server, name, controlled=False, frozen=False):
     wait(lambda: any('S metadata' in r and 'Big Buck Bunny' in r and 'S state=PlaybackState' in r
                      for r in server.snapshots), 'No live MediaSession metadata for the fixture', 12)
     screenshot(name + '-player')
+    if name == 'system':
+        # The test TV has no su. Exercise the exact read loop with the
+        # emulator shell as well as running the single-read compatibility path.
+        source = (ROOT / 'src/main/java/com/slawa99/pockettv/TvPoller.kt').read_text()
+        template = re.search(r'val script get\(\) = """(.*?)"""',source,re.S).group(1)
+        marker = re.search(r'const val MARK = "([^"]+)"',source).group(1)
+        body = textwrap.dedent(template).strip().replace('§','$')
+        body = body.replace('__PROBE__',scripts()['probe']).replace('__END__',marker)
+        raw = shell('sh','-c', "printf 'sample\\nsample\\nstop\\nsample\\n' | sh -c " + shlex.quote(body))
+        pieces = raw.split(marker)
+        assert len(pieces)==3 and not pieces[-1].strip()
+        assert all(r.strip().startswith('F '+TV) and r.strip().endswith('E '+TV) and
+                   'S state=PlaybackState' in r for r in pieces[:2])
+        note('Fixed Android shell reader returned two separate samples and stopped on unexpected input.')
 
 
 def result():
@@ -285,13 +310,15 @@ def cancelled(server):
 
 
 def series(server):
-    # Reproduce 300/300 and an unmeasurable first clip. Five new candidates
-    # must play, the last group must finish, and a second clip must confirm.
+    # 300/300: two missing starts, slow presentation reads on the third,
+    # no usable clock on the fourth, then five passes in total and recheck.
     for package in (SV, TV):
         assert 'Success' in shell('pm', 'clear', package)
     server.snapshots = []
     server.controlled = 'series'
-    note('Series / simulated 300 results, stale SF with controlled primary video counts from fixture draws')
+    server.slow = 0
+    note('Series / 300 results, two missing sessions, delayed frames, stale SF and primary output counters')
+    shell('run-as', TV, 'sh', '-c', 'mkdir -p files && touch files/no-session-first-two')
     shell('pm', 'set-app-links', '--package', TV, '2', 'www.youtube.com', check=False)
     shell('run-as', SV, 'sh', '-c', 'mkdir -p files && touch files/qa-video-fixture files/qa-events files/qa-tv files/qa-native-series'
           ' && printf 2alt4 > files/qa-live && printf 2alt4 > files/qa-selection && printf ' + NONCE + ' > files/qa-native')
@@ -311,7 +338,7 @@ def series(server):
     wait(lambda: current().get('rows'),  'No rows after first measurement', 70)
     head = current()
     note('After first clip ' + repr(head['rows']))
-    assert head['rows'][0][:2] == ['alt1','unmeasured'] and head['nativeTv'] and not head['webOnly'], head
+    assert head['rows'][0][:2] == ['alt1','no_start'] and head['nativeTv'] and not head['webOnly'], head
     assert head['orig']=='2alt4' and len(head['q'])==300 and head['direct']=='qa-saved-300'
     assert data(SV,'qa-selection')=='2alt4'
     wait(lambda: current().get('p') in ['stopped','paused','done','recover'], 'Ranking stalled', 350)
@@ -322,18 +349,27 @@ def series(server):
     assert value['p']=='done' and value['nativeTv'] and not value['webOnly'], value
     passed = [r for r in value['rows'] if r[1]=='pass']
     assert len(passed)==5 and len(value['rows'])==10, value
-    assert all('AM-VC' in row[3] for row in passed)
+    assert [r[:2] for r in value['rows'][:4]] == [
+        ['alt1','no_start'],['2alt2','no_start'],['2alt3','pass'],['2alt4','unmeasured']]
+    third = passed[0][3]
+    assert ' · SF · ' in third and '20 с' in third and server.slow >= 8
+    assert int(re.search(r'шаг (\d+)',third).group(1)) > 2500
+    assert int(re.search(r'ответ (\d+)',third).group(1)) >= 1200
+    assert all('AM-VC' in row[3] for row in passed[1:])
     assert value['win']==min(passed,key=lambda r:(r[5]>0,r[4],r[5]))[0]
     assert data(SV,'qa-live')==data(SV,'qa-selection')==value['win']
-    assert events.count(' launch aqz-KE-bpKQ ')==6 and events.count(' launch M7lc1UVf-VE ')==1
+    assert events.count(' launch aqz-KE-bpKQ ')==8 and events.count(' launch M7lc1UVf-VE ')==1
     assert 'clip=1 final=true invalid=false' in data(SV,'qa-covers')
     assert 'network' not in data(SV,'qa-events')
     begins = [int(x) for x in re.findall(r'(\d+) first',events)]
     ends = [int(x) for x in re.findall(r'(\d+) paused',events)]
-    assert len(begins)==len(ends)==7 and all(y-x>=20000 for x,y in list(zip(begins,ends))[1:])
+    starts = [int(x) for x in re.findall(r'(\d+) launch',events)]
+    assert len(starts)==len(ends)==9 and len(begins)==7
+    assert all(y-x>=34000 for x,y in zip(starts[:2],ends[:2]))
+    assert all(y-x>=20000 for x,y in zip(begins,ends[2:]))
     wait(lambda: any('ЛУЧШАЯ ПО ВИДЕО' in n.get('text','') and 'ВЫБРАНА' in n.get('text','') for n in screen()), 'No winner')
     screenshot('series-done')
-    note('External player: first row skipped, five passes and successful second clip, no new network scan.')
+    note('External player: two missing sessions, third video confirmed despite slow reads, fourth without score; five passes and successful second clip, no new network scan.')
 
 
 def run():

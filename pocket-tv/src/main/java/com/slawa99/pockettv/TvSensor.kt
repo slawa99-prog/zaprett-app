@@ -24,8 +24,8 @@ internal data class TvSample(
 
 /**
  * Blocking read-only probes. Run on a worker, never the main thread.
- * One su per sample. Filter at source, keeping other sessions' metadata out of the
- * app. No screenshots, logcat, media controls, changes to SF counters or file I/O.
+ * Filter at source, keeping other sessions' metadata out of the
+ * app. No screenshots, logcat, media controls, changes to SF counters or storage writes.
  * § escapes shell $ in raw Kotlin strings. No app data is interpolated into a command.
  */
 internal object TvSensor {
@@ -65,7 +65,7 @@ internal object TvSensor {
         app=§(top)
         printf 'F %s\n' "§app"
         [ "§app" = com.google.android.youtube.tv ] || exit 0
-        dumpsys -t 1 media_session 2>/dev/null | awk '
+        dumpsys -t 2 media_session 2>/dev/null | awk '
             { sub(/^[ \t]+/, "") }
             /^ownerPid=|^queueTitle=/ { keep=0 }
             /^package=/ { keep=(§0=="package=com.google.android.youtube.tv") }

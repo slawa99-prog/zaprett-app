@@ -40,6 +40,7 @@ internal class YoutubeTrial(
 
     private val ui = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val poller = TvPoller()
     private val clock get() = SystemClock.elapsedRealtime()
     private val app = host.application as PocketApplication
     private val service = Intent(host,TvObserverService::class.java)
@@ -99,7 +100,9 @@ internal class YoutubeTrial(
         if (closed || returning) return
         if (!valid()) { cancel(); return }
         worker.execute {
-            val sample = TvSensor.sample()
+            val before = clock
+            val sample = if (BuildConfig.BUILD_TYPE == "upgradeQa" && TvSensor.testRunner != null)
+                TvSensor.sample() else poller.read()
             val now = clock
             val mono = System.nanoTime()
             ui.post {
@@ -115,6 +118,8 @@ internal class YoutubeTrial(
                             val code = when {
                                 result == "unknown" && m.unsupported &&
                                     !host.intent.getBooleanExtra("nativeOnly",false) -> "web"
+                                result == "unknown" && m.noLaunch -> "no_start"
+                                result == "unknown" && m.observedSeconds > 0 -> "partial"
                                 result == "unknown" -> "uncertain"
                                 else -> result
                             }
@@ -133,7 +138,9 @@ internal class YoutubeTrial(
                     }
                     else -> { cancel(); return@post }
                 }
-                ui.postDelayed({ poll() }, 530)
+                // On slow TVs a probe can itself take seconds. Do not add a
+                // fixed half second to that latency and lose the next SF ring.
+                ui.postDelayed({ poll() }, (680L - (clock - before)).coerceIn(100L,530L))
             }
         }
     }
@@ -164,6 +171,7 @@ internal class YoutubeTrial(
     private fun returnHere(code:String, why:String) {
         if (closed || returning) return
         returning = true
+        poller.close()
         pendingResult = code
         pendingReason = why
         caption("Возвращаемся в SV Pocket…")
@@ -202,6 +210,7 @@ internal class YoutubeTrial(
         if (closed) return
         closed = true
         ui.removeCallbacksAndMessages(null)
+        poller.close()
         worker.shutdownNow()
         TvObserverService.ready = null
         TvObserverService.expired = null

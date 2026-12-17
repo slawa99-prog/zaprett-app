@@ -120,6 +120,77 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual('running',(self.mod/'state').read_text().strip())
         self.assertIn('@@VIDEO changed',switch('try',original))
 
+    def trial_fixture(self):
+        # Pin the fixture only in a temporary copy. Production pins remain strict.
+        (self.mod/'module.prop').write_text('id=zapret\nauthor=sevcator\nversion=v74-sv1\nversionCode=74\n')
+        (self.mod/'strategy/ALT.sh').write_text('# test\n')
+        cli=self.mod/'system/bin/zapret'
+        cli.write_text(FAKE.replace('start|restart) echo', """start|restart)
+   cat "$mod/config/current-strategy" > "$mod/trial-name"
+   case "$INJECT" in
+     fail) exit 7;;
+     external) echo other > "$mod/config/current-strategy";;
+     replaced) echo ALT > "$mod/alternate" && mv -f "$mod/alternate" "$mod/config/current-strategy";;
+   esac
+   echo"""))
+        script=self.base/'pinned.sh'
+        text=BRIDGE.read_text()
+        for key,path in [('stock_common',self.mod/'common.sh'), ('trial_cli',cli)]:
+            old=next(line for line in text.splitlines() if line.startswith(key+'='))
+            text=text.replace(old,key+'='+hashlib.sha256(path.read_bytes()).hexdigest())
+        script.write_text(text)
+        digest=next(l.split(' ',1)[1] for l in self.call('inspect').stdout.splitlines() if l.startswith('@@CATALOG_ID '))
+        def trial(action='try', injection='', target='ALT'):
+            (self.mod/'calls').write_text('')
+            return subprocess.run(['/bin/sh',str(script),'video-transition',action,'',digest,'general',target,'direct','timings'],
+                env=dict(self.env, INJECT=injection),capture_output=True,timeout=12,text=True)
+        return trial
+
+    def test_temporary_choice_skips_two_menus_and_restores_exact_saved_bytes(self):
+        trial=self.trial_fixture()
+        choice=self.mod/'config/current-strategy'
+        choice.write_bytes(b'general')
+        choice.chmod(0o640)
+        for fail,status in [('', 'ready'), ('fail', 'no_service')]:
+            result=trial(injection=fail)
+            self.assertEqual(0,result.returncode,result.stderr)
+            self.assertIn('@@VIDEO_SELECTOR atomic', result.stdout)
+            self.assertIn('@@VIDEO '+status, result.stdout)
+            self.assertEqual(['restart'], (self.mod/'calls').read_text().splitlines())
+            self.assertEqual('ALT\n',(self.mod/'trial-name').read_text())
+            self.assertEqual(b'general',choice.read_bytes())
+            self.assertEqual(0o640,choice.stat().st_mode & 0o777)
+            self.assertEqual([choice],list(choice.parent.iterdir()))
+        self.assertIn('@@VIDEO_SELECTOR unchanged', trial(target='general').stdout)
+        self.assertIn('@@VIDEO committed',trial('commit').stdout)
+        self.assertEqual(['strategy','restart'],(self.mod/'calls').read_text().splitlines())
+        self.assertEqual('ALT\n',choice.read_text())
+
+    def test_trial_never_restores_over_an_external_change(self):
+        trial=self.trial_fixture()
+        choice=self.mod/'config/current-strategy'
+        for modification,expected in [('external','other'),('replaced','ALT')]:
+            choice.write_text('general\n')
+            result=trial(injection=modification)
+            self.assertNotEqual(0,result.returncode)
+            self.assertNotIn('@@VIDEO ready',result.stdout)
+            self.assertEqual(expected,choice.read_text().strip())
+            self.assertEqual([choice],list(choice.parent.iterdir()))
+
+    def test_unknown_module_and_unavailable_staging_use_the_normal_menu(self):
+        trial=self.trial_fixture()
+        for path in [self.mod/'system/bin/zapret',self.mod/'common.sh']:
+            original=path.read_bytes()
+            path.write_bytes(original+b'\n')
+            self.assertIn('@@VIDEO_SELECTOR menu',trial().stdout)
+            self.assertEqual(['strategy','restart','strategy'],(self.mod/'calls').read_text().splitlines())
+            path.write_bytes(original)
+        (self.bin/'cp').write_text('#!/bin/sh\nexit 1\n')
+        (self.bin/'cp').chmod(0o700)
+        self.assertIn('@@VIDEO_SELECTOR menu',trial().stdout)
+        self.assertEqual('general\n',(self.mod/'config/current-strategy').read_text())
+        self.assertEqual(['current-strategy'],os.listdir(self.mod/'config'))
+
     def test_manual_video_without_history_and_after_interruption(self):
         digest = next(l.split(' ',1)[1] for l in self.call('inspect').stdout.splitlines() if l.startswith('@@CATALOG_ID '))
         session = self.base/'data/session'

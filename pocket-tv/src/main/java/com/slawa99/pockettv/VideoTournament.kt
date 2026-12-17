@@ -7,6 +7,8 @@ import java.util.concurrent.Executor
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal data class VideoWaitStep(val title: String, val hint: String)
+
 internal data class VideoRun(val id: String, val catalog: String, val original: String, val wasOn: Boolean,
     val queue: List<String>, val network: Long, val rows: List<VideoMark> = emptyList(), val phase: String = "ready",
     val owned: String = "", val token: String = "", val message: String = "", val winner: String = "", val clip: Int = 0, val firstClipError: String = "",
@@ -14,7 +16,8 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     val directSession: String? = null, val catalogOnly: Boolean = false,
     val repair: Boolean = false, val observeOnly: Boolean = false, val exhausted: Boolean = false,
     val meterRevision: Int = 3, val confirmClip: Int = -1, val startedBoot: Long = 0L,
-    val nativeTv: Boolean = false, val webOnly: Boolean = false, val tvNote: String = "") {
+    val nativeTv: Boolean = false, val webOnly: Boolean = false, val tvNote: String = "",
+    val recheckStartMs: Long = -1L) {
     // A ranking never mixes time measurements from two different clients.
     val playerLabel get() = when {
         nativeTv -> "YouTube"
@@ -24,6 +27,27 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     // Android network handles may be reused after a reboot.
     fun currentFor(boot: Long, activeNetwork: Long) =
         startedBoot != 0L && startedBoot == boot && activeNetwork != 0L && network == activeNetwork
+    fun waitStep(stopping: Boolean): VideoWaitStep? {
+        if (!inProgress || phase == "recover") return null
+        val title = if (repair) "Восстанавливаем YouTube" else "Идёт видеотест"
+        val target = owned.ifBlank { original }
+        return when {
+            phase == "restore" -> VideoWaitStep("Возвращаем прежние настройки", "Подождите, пока завершится восстановление.")
+            stopping -> VideoWaitStep("Останавливаем видеотест", "Завершаем текущий шаг. Подождите.")
+            phase == "commit" && (confirming || observeOnly) ->
+                VideoWaitStep("Завершаем проверку", "Проверяем, что $target включена.")
+            phase == "commit" -> VideoWaitStep("Включаем $target", "Подождите, видео откроется ещё раз для проверки.")
+            confirming || phase == "recheck" -> VideoWaitStep("Проверяем $target ещё раз", "Подождите, проверяем видео после включения.")
+            phase == "switch" -> VideoWaitStep("$title  ·  Включаем $target", when {
+                clip == 1 && rows.isEmpty() -> "Подождите, резервный ролик откроется сам."
+                nativeTv -> "Подождите, YouTube откроется автоматически."
+                else -> "Подождите, ролик откроется автоматически."
+            })
+            phase == "playing" -> VideoWaitStep("$title  ·  $target", "Подождите, проверяем воспроизведение и обложки.")
+            passCount >= VideoRank.MIN_PASSES -> VideoWaitStep(title, "Сравниваем результаты. Подождите.")
+            else -> VideoWaitStep(title, "Готовим следующую проверку. Подождите.")
+        }
+    }
     val confirming get() = confirmClip >= 0
     val inProgress get() = phase in setOf("ready","switch","playing","commit","recheck","restore","recover")
     // 1.6.0 saved a sign-in hint even for a missing frame clock.
@@ -76,8 +100,13 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
         }
         append("$phase · проверено ${rows.size}/${queue.size} · $outcome $passCount")
         if (unmeasured > 0) append(" · без замера $unmeasured")
-        if (noStarts > 0) append(" · запуск не подтверждён $noStarts")
-        if (tvNote.isNotEmpty()) append(" · $tvNote")
+        if (noStarts > 0) append(" (из них без подтверждения запуска $noStarts)")
+        // Old runs kept the last unsuccessful attempt here even after a win.
+        // Its diagnostic belongs on that row. Keep genuine fallback notes.
+        if (tvNote.isNotEmpty() && !(nativeTv && phase == "done") &&
+            rows.none { it.detail.startsWith(tvNote) }) append(" · $tvNote")
+        if (phase == "done" && !observeOnly && recheckStartMs >= 0)
+            append(" · повторная проверка $winner: 20 с подряд, обложки 2/2, старт за $recheckStartMs мс")
         if (needsFreshVideo) append(" · старый тест без проверки обложек")
         if (clip == 1) append(if (firstClipError.isEmpty()) " · резервный ролик после пяти неудачных попыток" else " · резервный ролик после отказа плеера")
         if (summaryMessage.isNotBlank()) append(" · ").append(summaryMessage)
@@ -96,7 +125,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     }
 
     fun encode() = JSONObject().put("id", id).put("cat", catalog).put("orig", original).put("on", wasOn)
-        .put("nativeTv",nativeTv).put("webOnly",webOnly).put("tvNote",tvNote)
+        .put("nativeTv",nativeTv).put("webOnly",webOnly).put("tvNote",tvNote).put("recheckStartMs",recheckStartMs)
         .put("startedBoot",startedBoot).put("confirmClip",confirmClip).put("meterRevision", meterRevision).put("repair", repair).put("observeOnly", observeOnly).put("exhausted", exhausted)
         .put("direct", directSession).put("catalogOnly", catalogOnly)
         .put("q", JSONArray(queue)).put("net", network).put("p", phase).put("o", owned).put("t", token)
@@ -119,7 +148,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
                 if (o.has("direct")) o.getString("direct") else null, o.optBoolean("catalogOnly"),
                 o.optBoolean("repair"), o.optBoolean("observeOnly"), o.optBoolean("exhausted"), o.optInt("meterRevision",1),o.optInt("confirmClip",-1),o.optLong("startedBoot",0L),
                 o.optBoolean("nativeTv",false),o.optBoolean("webOnly",a.length() > 0),
-                o.optString("tvNote").take(160))
+                o.optString("tvNote").take(160),o.optLong("recheckStartMs",-1L))
             // A torn checkpoint must never select a strategy or crash startup.
             if (decoded.id.isBlank() || decoded.queue.isEmpty() || (decoded.nativeTv && decoded.webOnly) ||
                 (!decoded.nativeTv && !decoded.webOnly && decoded.rows.any { it.passed }) ||
@@ -172,6 +201,11 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     private var paused = false
     private var recoveryTried = false
     private var host: ((VideoTicket) -> Boolean)? = null
+    val isStopping get() = stopping.isNotEmpty()
+    // Step clocks are transient. A status refresh or returning from the menu
+    // must not restart the timer and no uptime is carried across a reboot.
+    var stepStartedAt = android.os.SystemClock.elapsedRealtime()
+        private set
     val locksControls get() = run?.inProgress == true
     var armed: String
         get() = pref.getString("armed", "").orEmpty()
@@ -202,6 +236,9 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         edit.putBoolean("last_repair", v.repair)
         if (begin) edit.remove("armed")
         check(edit.commit()) { "Не удалось сохранить ход видеотеста" }
+        if (begin || run?.phase != v.phase || run?.token != v.token) {
+            stepStartedAt = android.os.SystemClock.elapsedRealtime()
+        }
         if (v.repair) lastRepair = v else ranking = v
         lastEvent = v
     }
@@ -436,6 +473,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 outcome != "committed" -> handleFailure(outcome)
                 else -> {
                     store(run!!.copy(phase="done",winner=winner,owned="",token="",confirmClip=-1,
+                        tvNote=if (v.nativeTv) "" else v.tvNote,
                         message=if(v.nativeTv) "Проверка YouTube пройдена. Включена $winner." else "Встроенный тест пройден. Включена $winner."))
                     changed(true)
                 }
@@ -488,7 +526,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         }
         if (v.confirming) {
             when {
-                mark.passed -> verifySelection(v,name)
+                mark.passed -> verifySelection(v.copy(recheckStartMs=mark.startMs),name)
                 status=="clip_unavailable" && v.confirmClip != v.clip -> {
                     // One blocked embed is not evidence that a working strategy failed.
                     store(v.copy(phase="recheck",confirmClip=v.clip,token="",

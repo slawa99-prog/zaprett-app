@@ -283,6 +283,7 @@ class VideoScoreTest {
 
     @Test fun moduleTimingDiagnosticsAreOptionalAndCannotReplaceTheActualReply() {
         val line="@@VIDEO_TIMES 150.00 150.08 155.10 161.10 165.20"
+        assertTrue(videoTimings("@@VIDEO_SELECTOR atomic\n$line")!!.endsWith("быстрый выбор"))
         assertTrue(videoTimings(line)!!.contains("запуск и проверка 6000 мс"))
         assertNull(videoTimings("@@VIDEO_TIMES 1 4 2 6 8"))
         assertNull(videoTimings("@@VIDEO_TIMES 1 2 NaN 3 4"))
@@ -356,6 +357,35 @@ class VideoScoreTest {
         assertEquals(0,jumped.seconds)
         assertEquals("stall",jumped.sample(10600,1,24.0))
         assertEquals("timeout",VideoMeter(0).sample(35001,1,0.0))
+    }
+
+    @Test fun waitCardFollowsRealPhasesAndNeverSpinsOnTerminalOrBlockedScreens() {
+        val v=VideoRun("id","cat","2alt2",true,listOf("ALT"),12L,phase="switch",owned="ALT",nativeTv=true)
+        assertTrue(v.waitStep(false)!!.title.contains("Включаем ALT"))
+        assertTrue(v.waitStep(false)!!.hint.contains("YouTube"))
+        assertTrue(v.waitStep(true)!!.title.contains("Останавливаем"))
+        assertTrue(v.copy(phase="restore").waitStep(true)!!.title.contains("Возвращаем"))
+        assertTrue(v.copy(phase="commit",confirmClip=1).waitStep(false)!!.title.contains("Завершаем"))
+        assertTrue(v.copy(phase="recheck",confirmClip=1).waitStep(false)!!.title.contains("ещё раз"))
+        for (phase in listOf("done","stopped","paused","recover","unknown"))
+            assertNull(v.copy(phase=phase).waitStep(false))
+    }
+
+    @Test fun staleTimeoutIsOnlyOnItsOwnRowEvenForAnOldSuccessfulRun() {
+        val why="YouTube · запуск не подтверждён за 35 с"
+        val v=VideoRun("id","cat","2alt2",true,listOf("ALT","2alt2"),12L,
+            rows=listOf(VideoMark("ALT","no_start",detail=why),VideoMark("2alt2","pass",8849)),
+            phase="done",nativeTv=true,winner="2alt2",tvNote=why)
+        val old=v.diagnosticText()
+        assertFalse(old.lineSequence().first().contains(why))
+        assertTrue(old.lineSequence().first().contains("без замера 1 (из них без подтверждения запуска 1)"))
+        assertFalse(old.contains("повторная проверка"))
+        assertTrue(old.lines().single { it.contains(why) }.contains("ALT"))
+        val verified=v.copy(recheckStartMs=9210L)
+        val report=verified.diagnosticText()
+        assertTrue(report.contains("повторная проверка 2alt2: 20 с подряд, обложки 2/2, старт за 9210 мс"))
+        assertTrue(report.contains("старт видео за 8849 мс"))
+        assertTrue(v.copy(nativeTv=false,webOnly=true,tvNote="Причина перехода").diagnosticText().contains("Причина перехода"))
     }
 
     @Test fun missingVideoDataDoesNotRejectOrElectAStrategy() {

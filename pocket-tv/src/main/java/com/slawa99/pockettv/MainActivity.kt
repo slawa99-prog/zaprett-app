@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private val card = PocketColors.card
     private lateinit var content: FrameLayout
     private lateinit var status: TextView
+    private lateinit var videoWait: VideoWaitBanner
     private lateinit var title: TextView
     private lateinit var moduleVersion: TextView
     private lateinit var remoteHint: TextView
@@ -235,6 +236,8 @@ class MainActivity : Activity() {
             setOnClickListener { if (app.error.isNotEmpty()) showError() }
         }
         body.addView(status, rowParams())
+        videoWait = VideoWaitBanner(this)
+        body.addView(videoWait, rowParams().apply { bottomMargin = dp(6) })
         content = FrameLayout(this).apply { clipChildren = false }
         body.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(body, LinearLayout.LayoutParams(0, -1, 1f))
@@ -253,7 +256,7 @@ class MainActivity : Activity() {
         app.checkUpdates(automatic = true)
         app.main.postDelayed(ticker, 3000)
     }
-    override fun onPause() { resumed=false; if (app.checkingRepair) app.cancelRepairCheck(); app.main.removeCallbacks(videoTick); app.video.detach(); app.remove(observer); app.main.removeCallbacks(ticker); super.onPause() }
+    override fun onPause() { resumed=false; videoWait.pause(); if (app.checkingRepair) app.cancelRepairCheck(); app.main.removeCallbacks(videoTick); app.video.detach(); app.remove(observer); app.main.removeCallbacks(ticker); super.onPause() }
     override fun onSaveInstanceState(outState: Bundle) { outState.putInt("page", page); outState.putIntArray("back_stack", backStack.toIntArray()); super.onSaveInstanceState(outState) }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -833,7 +836,11 @@ class MainActivity : Activity() {
             (page == 1 || page == 2) && app.notice == s.headline() -> ""
             else -> app.notice
         }
-        status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
+        val step = if (resumed && (page == 1 || page == 2) && app.error.isEmpty())
+            vr?.waitStep(app.video.isStopping) else null
+        videoWait.bind(step, app.video.stepStartedAt)
+        progressTitle?.visibility = if (step == null) View.VISIBLE else View.GONE
+        status.visibility = if (step != null || status.text.isEmpty()) View.GONE else View.VISIBLE
         status.setTextColor(if (app.error.isNotEmpty()) PocketColors.warning else muted)
         status.isFocusable = app.error.isNotEmpty(); status.isClickable = app.error.isNotEmpty()
         fun visible(key: String, value: Boolean) { controls[key]?.visibility = if (value) View.VISIBLE else View.GONE }

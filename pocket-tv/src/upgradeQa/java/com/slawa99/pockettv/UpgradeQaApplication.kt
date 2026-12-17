@@ -169,6 +169,13 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
         trace("$action $target")
         return when(action){
             "try" -> {
+                // Hold only the fixture worker, with four actual passes in the series.
+                if (series && target == "ALT008") {
+                    val hold = File(dir, "qa-wait-banner")
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 65_000
+                    while (hold.exists() && android.os.SystemClock.elapsedRealtime() < deadline)
+                        Thread.sleep(100)
+                }
                 val available = when {
                     File(dir,"qa-exhaust").exists() -> emptyList()
                     series -> seriesNames.take(8)

@@ -1000,6 +1000,53 @@ video_select() {
     printf '%s\n' "$1" | video_cli strategy &&
         [ "$(value "$MOD/config/current-strategy")" = "$1" ]
 }
+# Only this edition's strategy menu is equivalent to save_current_strategy
+# (copy metadata, write one name, rename). Skip its two full initializations
+# in *temporary* trials only. Start, restart and live checks always use Pocket.
+trial_cli=4cd16297c33bb0144eb34e3e365fc94dc44c2ec6a6eaaa3f66b19d9ed72d836c
+trial_stage() {
+    case "$original$wanted" in *[!A-Za-z0-9._-]*) return 1;; esac
+    [ "$(version_code "$MOD")" = 74 ] && grep -qx 'version=v74-sv1' "$MOD/module.prop" || return 1
+    for part in "$MOD" "$MOD/config" "$MOD/strategy" "$MOD/system" "$MOD/system/bin" "$CLI" \
+                "$choice" "$MOD/strategy/$wanted.sh" "$MOD/strategy/$original.sh"; do
+        [ ! -L "$part" ] || return 1
+    done
+    [ -f "$choice" ] && [ -f "$MOD/strategy/$wanted.sh" ] && [ -f "$MOD/strategy/$original.sh" ] &&
+        [ "$(file_hash "$CLI")" = "$trial_cli" ] && [ "$(fast_start_mode)" != unsupported ] || return 1
+    saved=$(mktemp "$MOD/config/.sv-saved.XXXXXX") || return 1
+    staged=$(mktemp "$MOD/config/.sv-trial.XXXXXX") || return 1
+    cp -p "$choice" "$saved" && cp -p "$saved" "$staged" &&
+        [ "$(value "$saved")" = "$original" ] && printf '%s\n' "$wanted" > "$staged" || return 1
+    attrs=$(stat -c '%u:%g:%a' "$choice") && [ -n "$attrs" ] || return 1
+    for copy in "$saved" "$staged"; do
+        [ "$(stat -c '%u:%g:%a' "$copy")" = "$attrs" ] || return 1
+        if [ -f /sys/fs/selinux/enforce ]; then
+            label=$(ls -Zd "$choice" | awk '{print $1}')
+            case "$label" in *:*:*:*) ;; *) return 1;; esac
+            [ "$(ls -Zd "$copy" | awk '{print $1}')" = "$label" ] ||
+                { chcon "$label" "$copy" && [ "$(ls -Zd "$copy" | awk '{print $1}')" = "$label" ]; } || return 1
+        fi
+    done
+    trial_id=$(stat -c '%d:%i' "$staged") && [ -n "$trial_id" ]
+}
+trial_restore() {
+    [ "$mode" != unchanged ] || return 0
+    [ "$(value "$choice")" = "$wanted" ] || return 1
+    if [ "$mode" = atomic ]; then
+        # Do not undo a choice made by another tool during a slow restart.
+        [ ! -L "$choice" ] && [ ! -L "$MOD/config" ] && [ ! -L "$MOD" ] &&
+            [ "$(stat -c '%d:%i' "$choice")" = "$trial_id" ] &&
+            [ -f "$saved" ] && [ ! -L "$saved" ] && [ "$(value "$saved")" = "$original" ] &&
+            mv -f "$saved" "$choice" && [ "$(value "$choice")" = "$original" ]
+    else
+        video_select "$original"
+    fi
+}
+trial_cleanup() {
+    if [ "$mode" != unchanged ]; then trial_restore || :; fi
+    if [ -n "$staged" ]; then rm -f "$staged"; fi
+    if [ -n "$saved" ]; then rm -f "$saved"; fi
+}
 video_transition() {
     action=$1; session=$2; fingerprint=$3; original=$4; wanted=$5
     # Read the monotonic boot clock with shell builtins. Timing is optional
@@ -1037,16 +1084,32 @@ video_transition() {
     case "$action" in
         try)
             # Best-effort cleanup on signals, and a checked cleanup on the normal path.
-            ( trap 'if [ "$(value "$MOD/config/current-strategy")" = "$wanted" ]; then video_select "$original"; fi' EXIT
+            ( choice="$MOD/config/current-strategy"; mode=unchanged; saved=; staged=
+              trap trial_cleanup EXIT
               trap 'exit 1' HUP INT TERM
               if [ "$timed" = 1 ]; then read -r vt1 vtdummy </proc/uptime || timed=0; fi
-              video_select "$wanted" || exit 1
+              if [ "$original" != "$wanted" ]; then
+                  if trial_stage; then
+                      [ ! -L "$choice" ] && [ ! -e "$STAGING/module.prop" ] &&
+                          [ ! -e "$MOD/disable" ] && [ ! -e "$MOD/remove" ] &&
+                          [ "$(value "$choice")" = "$original" ] || exit 1
+                      mode=atomic
+                      mv -f "$staged" "$choice" || exit 1
+                  else
+                      [ "$(value "$choice")" = "$original" ] || exit 1
+                      mode=menu
+                      video_select "$wanted" || exit 1
+                  fi
+              fi
+              [ "$(value "$choice")" = "$wanted" ] || exit 1
               if [ "$timed" = 1 ]; then read -r vt2 vtdummy </proc/uptime || timed=0; fi
               ok=0
               if video_cli "$run" && confirm_live "$wanted"; then ok=1; fi
               if [ "$timed" = 1 ]; then read -r vt3 vtdummy </proc/uptime || timed=0; fi
-              [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] && video_select "$original" || exit 1
+              trial_restore && [ "$(value "$choice")" = "$original" ] || exit 1
+              selector=$mode; mode=unchanged
               if [ "$timed" = 1 ] && read -r vt4 vtdummy </proc/uptime; then
+                  field VIDEO_SELECTOR "$selector"
                   field VIDEO_TIMES "$vt0 $vt1 $vt2 $vt3 $vt4"
               fi
               if [ "$ok" = 1 ]; then field VIDEO ready; else field VIDEO no_service; fi ) ;;

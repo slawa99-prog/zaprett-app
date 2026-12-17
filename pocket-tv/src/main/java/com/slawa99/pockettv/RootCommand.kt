@@ -11,7 +11,13 @@ internal fun videoTimings(output: String): String? {
     if (stamps.size != 5 || stamps.any { !it.isFinite() || it < 0 } ||
         stamps.zipWithNext().any { (x,y) -> y < x || y-x > 300 }) return null
     val times = stamps.zipWithNext { x,y -> Math.round((y-x)*1000) }
-    return "Подготовка ${times[0]} мс, выбор ${times[1]} мс, запуск и проверка ${times[2]} мс, возврат выбора ${times[3]} мс"
+    val selector = when (output.lineSequence().singleOrNull { it.startsWith("@@VIDEO_SELECTOR ") }) {
+        "@@VIDEO_SELECTOR atomic" -> " · быстрый выбор"
+        "@@VIDEO_SELECTOR menu" -> " · через меню"
+        "@@VIDEO_SELECTOR unchanged" -> " · уже выбрана"
+        else -> ""
+    }
+    return "Подготовка ${times[0]} мс, выбор ${times[1]} мс, запуск и проверка ${times[2]} мс, возврат выбора ${times[3]} мс$selector"
 }
 
 internal fun videoReply(action: String, target: String, output: String): String {

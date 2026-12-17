@@ -309,6 +309,35 @@ def cancelled(server):
     note('Home cancelled the external test without switching the strategy or stealing focus.')
 
 
+def check_wait_banner():
+    nodes = screen()
+    texts = [n.get('text','') for n in nodes]
+    assert any('Идёт видеотест' in t and 'ALT008' in t for t in texts), texts
+    assert any('Подождите' in t for t in texts) and any('4 из 5' in t for t in texts), texts
+    assert any(t == 'Прошло' for t in texts), texts
+    assert any(t == 'Остановить' for t in texts), texts
+    screenshot('waiting')
+    # Recording is optional on emulator images without an AVC encoder.
+    remote = '/data/local/tmp/sv-waiting.mp4'
+    try:
+        adb('shell','screenrecord','--time-limit','6','--bit-rate','6500000',remote,check=False)
+        adb('pull',remote,OUT/'sv-waiting.mp4',check=False)
+    except subprocess.TimeoutExpired:
+        note('Emulator recorder timeout')
+    finally:
+        shell('rm','-f',remote,check=False)
+    time.sleep(1.2)
+    after = [n.get('text','') for n in screen()]
+    def clock(labels):
+        # The header clock can also read 00:xx. Match the elapsed field by position.
+        index = labels.index('Прошло') + 1
+        return labels[index] if re.fullmatch(r'\d+:\d\d',labels[index]) else None
+    assert clock(texts) and clock(after) and clock(texts)!=clock(after), (texts,after)
+    assert any('4 из 5' in t for t in after)
+    screenshot('waiting-later')
+    note('Wait banner / 4 of 5 / timer ' + clock(texts) + ' to ' + clock(after))
+
+
 def series(server):
     # 300/300: two missing starts, slow presentation reads on the third,
     # no usable clock on the fourth, then five passes in total and recheck.
@@ -320,7 +349,7 @@ def series(server):
     note('Series / 300 results, two missing sessions, delayed frames, stale SF and primary output counters')
     shell('run-as', TV, 'sh', '-c', 'mkdir -p files && touch files/no-session-first-two')
     shell('pm', 'set-app-links', '--package', TV, '2', 'www.youtube.com', check=False)
-    shell('run-as', SV, 'sh', '-c', 'mkdir -p files && touch files/qa-video-fixture files/qa-events files/qa-tv files/qa-native-series'
+    shell('run-as', SV, 'sh', '-c', 'mkdir -p files && touch files/qa-video-fixture files/qa-events files/qa-tv files/qa-native-series files/qa-wait-banner'
           ' && printf 2alt4 > files/qa-live && printf 2alt4 > files/qa-selection && printf ' + NONCE + ' > files/qa-native')
     shell('am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER',
           '-f', '0x10200000', '-n', SV + '/.MainActivity')
@@ -341,7 +370,20 @@ def series(server):
     assert head['rows'][0][:2] == ['alt1','no_start'] and head['nativeTv'] and not head['webOnly'], head
     assert head['orig']=='2alt4' and len(head['q'])==300 and head['direct']=='qa-saved-300'
     assert data(SV,'qa-selection')=='2alt4'
-    wait(lambda: current().get('p') in ['stopped','paused','done','recover'], 'Ranking stalled', 350)
+    scale = shell('settings','get','global','animator_duration_scale')
+    try:
+        shell('settings','put','global','animator_duration_scale','1')
+        wait(lambda: current().get('o') == 'ALT008' or current().get('p') in ['stopped','paused','done','recover'],
+             'No transition after 4 passes', 320)
+        time.sleep(1)
+        check_wait_banner()
+    finally:
+        shell('run-as',SV,'rm','-f','files/qa-wait-banner')
+        if scale in ('null',''):
+            shell('settings','delete','global','animator_duration_scale')
+        else:
+            shell('settings','put','global','animator_duration_scale',scale)
+    wait(lambda: current().get('p') in ['stopped','paused','done','recover'], 'Ranking stalled', 170)
     value = current()
     events = data(TV, 'events')
     note('Native series events ' + events)
@@ -368,6 +410,8 @@ def series(server):
     assert all(y-x>=34000 for x,y in zip(starts[:2],ends[:2]))
     assert all(y-x>=20000 for x,y in zip(begins,ends[2:]))
     wait(lambda: any('ЛУЧШАЯ ПО ВИДЕО' in n.get('text','') and 'ВЫБРАНА' in n.get('text','') for n in screen()), 'No winner')
+    assert int(value.get('recheckStartMs',-1)) >= 0 and not value.get('tvNote'), value
+    assert not any(n.get('text','')=='Прошло' for n in screen())
     screenshot('series-done')
     note('External player: two missing sessions, third video confirmed despite slow reads, fourth without score; five passes and successful second clip, no new network scan.')
 

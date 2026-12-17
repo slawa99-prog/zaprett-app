@@ -357,4 +357,23 @@ class VideoScoreTest {
         assertEquals("stall",jumped.sample(10600,1,24.0))
         assertEquals("timeout",VideoMeter(0).sample(35001,1,0.0))
     }
+
+    @Test fun missingVideoDataDoesNotRejectOrElectAStrategy() {
+        val names=(1..300).map { "s$it" }
+        var run=VideoRun("id","cat","2alt4",true,names,12L,nativeTv=true)
+        fun missed(i:Int)=VideoMark("s$i","unmeasured",detail="YouTube · нет свежих кадров")
+        run=run.withResult(missed(1))
+        assertEquals(VideoDecision.Continue,VideoRank.decide(run.rows,300))
+        assertEquals(0,run.passCount)
+        assertEquals(1,run.unmeasured)
+        assertFalse(run.lostMeasurements)
+        assertEquals("s2",run.queue[run.rows.size])
+        assertTrue(run.withResult(missed(2)).withResult(missed(3)).lostMeasurements)
+        for(i in 2..6)run=run.withResult(VideoMark("s$i","pass",1200L+i))
+        assertFalse(run.lostMeasurements)
+        assertEquals(5,run.passCount)
+        assertEquals("s2", (VideoRank.decide(run.rows,6) as VideoDecision.Apply).winner.name)
+        assertTrue(run.diagnosticText().contains("без замера 1"))
+        assertFalse(run.diagnosticText().contains("встроенный тест"))
+    }
 }

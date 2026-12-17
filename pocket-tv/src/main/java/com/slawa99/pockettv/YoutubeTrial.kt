@@ -113,7 +113,8 @@ internal class YoutubeTrial(
                         val result = m.tick(sample,now,mono)
                         if (result != null) {
                             val code = when {
-                                result == "unknown" && m.unsupported -> "web"
+                                result == "unknown" && m.unsupported &&
+                                    !host.intent.getBooleanExtra("nativeOnly",false) -> "web"
                                 result == "unknown" -> "uncertain"
                                 else -> result
                             }

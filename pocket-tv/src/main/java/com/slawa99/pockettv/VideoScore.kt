@@ -7,6 +7,7 @@ internal data class VideoMark(val name: String, val status: String, val startMs:
     fun description() = when (status) {
         "pass" -> "Обложки 2/2 · видео 20 с подряд · устойчивый старт за " + java.lang.String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", stableMs / 1000.0) + " с"
         "no_cover" -> "Видео запустилось, но обложки не загрузились"
+        "unmeasured" -> "Пропущено · нет точного замера YouTube"
         "post_failed" -> "Повторная проверка не пройдена"
         "rejected" -> "Вы отметили сбой в YouTube"
         "stall" -> "Видео не прошло 20 секунд подряд"

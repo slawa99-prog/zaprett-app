@@ -9,8 +9,6 @@ package com.slawa99.pockettv
 internal class TvMeter(val began: Long, val clip: Int) {
     companion object {
         private const val YOUTUBE = "com.google.android.youtube.tv"
-        private const val MS = 1_000_000L
-        private const val GAP_NS = 500 * MS
         private const val MISSING_MS = 14_000L
         private val punctuation = Regex("[^a-z0-9]+")
     }
@@ -22,11 +20,24 @@ internal class TvMeter(val began: Long, val clip: Int) {
     private var best = 0
     private var reason = "ожидание плеера"
     private var lastPoll = began
-    private var firstFrame = 0L
-    private var lastFrame = 0L
-    private var frames = 0
-    private var cadenceAt = 0L
-    private var cadenceCount = 0
+    private val shown = TvFrames.Timeline("SF")
+    private val ready = TvFrames.Timeline("буферы")
+    private val composer = TvFrames.Counter("AM-VC")
+    private val display = TvFrames.Counter("AM-out")
+    private val output = TvFrames.Counter("AM-new")
+    private val decoder = TvFrames.Counter("AM-dec")
+    private val clocks = listOf(shown, composer, display, output, ready, decoder)
+    private var source: TvFrames? = null
+    private var previousPip = -1L
+    private var displaySeen = false
+    private var outputSeen = false
+    private var confirmed = 0
+    private var polls = 0
+    private var slowest = 0L
+    private var maxDelivery = 0L
+    private var received = 0
+    private var hardwareReads = 0
+    private var sourceLabel = "—"
     private var layer = ""
     private var anchorPosition = -1L
     private var anchorUpdate = -1L
@@ -58,11 +69,12 @@ internal class TvMeter(val began: Long, val clip: Int) {
     }
 
     private fun reset() {
-        if (firstFrame > 0) resets++
+        if (source != null) resets++
+        source = null
         seconds = 0
-        firstFrame = 0L
         stableMs = 0L
-        frames = 0
+        clocks.forEach { it.reset() }
+        previousPip = -1L
         anchorPosition = -1L
         anchorUpdate = -1L
     }
@@ -76,6 +88,8 @@ internal class TvMeter(val began: Long, val clip: Int) {
     fun tick(s: TvSample, now: Long, nano: Long): String? {
         terminal?.let { return it }
         if (now < lastPoll || nano <= 0) return finish("unknown", "сбой часов")
+        polls++
+        slowest = maxOf(slowest,now - lastPoll)
         if (now - lastPoll > 2500) {
             reset()
             bufferingSince = -1L
@@ -89,7 +103,8 @@ internal class TvMeter(val began: Long, val clip: Int) {
         // missing frame counters or an ad must not reject a candidate.
         val current = s.front == YOUTUBE && s.session && !s.ad &&
             (s.updated <= 0 || s.updated in began..now) && matches(s)
-        if (s.ad || s.error || current && s.frames.isNotEmpty()) cannotInferSupport = true
+        if (s.ad || s.error || current && (s.frames.isNotEmpty() || s.readyFrames.isNotEmpty() ||
+                s.hardware != null)) cannotInferSupport = true
         if (current && s.playing && !s.buffering && !cannotInferSupport) {
             if (noCountersSince < 0) {
                 noCountersSince = now
@@ -134,24 +149,19 @@ internal class TvMeter(val began: Long, val clip: Int) {
             return missing(now)
         }
 
-        // SurfaceFlinger's ring may wrap, repeat old rows or contain pending
-        // timestamps. Only actual, fresh presentations after launch count.
+        confirmed++
+        // Cold app startup must not eat the frame-observation window.
+        if (confirmed == 1) missingSince = now
         if (layer != s.layer) {
             reset()
             layer = s.layer
-            lastFrame = 0L
+            shown.newLayer()
+            ready.newLayer()
+            displaySeen = false
+            outputSeen = false
         }
-        val fresh = s.frames.asSequence()
-            .filter { it > lastFrame && it <= nano && nano - it <= minOf(elapsed, 2500L) * MS }
-            .distinct().sorted().toList()
-        if (fresh.isEmpty() || nano - fresh.last() > GAP_NS) {
-            if (firstFrame > 0 && nano - lastFrame > GAP_NS) reset()
-            reason = "нет свежих кадров"
-            return missing(now)
-        }
-
-        // A single unchanging snapshot is normal. If the player does send
-        // updates, reject drift from the anchor, not just individual seeks.
+        // Some players publish position once. A repeated unchanged snapshot is
+        // not positive evidence. When updates do arrive, check for seeks/drift.
         if (s.position >= 0 && s.updated > 0) {
             if (anchorUpdate > 0 && (s.updated < anchorUpdate ||
                     kotlin.math.abs((s.position - anchorPosition) - (s.updated - anchorUpdate)) > 2000L))
@@ -161,39 +171,59 @@ internal class TvMeter(val began: Long, val clip: Int) {
                 anchorPosition = s.position
             }
         }
-        for (frame in fresh) {
-            if (firstFrame > 0 && frame - lastFrame > GAP_NS) reset()
-            lastFrame = frame
-            frames++
-            // Rapid frames before a stall cannot subsidise sparse refreshes
-            // later in the same interval. Both test clips exceed 10 fps.
-            if (firstFrame > 0 && frame - cadenceAt >= 1000 * MS) {
-                if (frames - cadenceCount < 10) reset()
-                cadenceAt = frame
-                cadenceCount = frames
-            }
+
+        val delivery = if (s.capturedMs < 0) 0L else now - s.capturedMs
+        if (delivery !in -20L..2000L || s.capturedMs >= 0 && s.capturedMs + 20 < began) {
+            reset()
+            reason = "задержка измерения"
+            return missing(now)
         }
-        // A single refreshed poster or the occasional UI repaint is not a
-        // video. Start the observed interval at this poll, never retroactively.
-        if (firstFrame == 0L) {
-            if (elapsed <= 0 || fresh.size < 3) {
-                reason = "слишком мало кадров"
-                return missing(now)
-            }
-            if (startup == 0L) startup = elapsed
-            stableMs = elapsed
-            firstFrame = lastFrame
-            cadenceAt = lastFrame
-            cadenceCount = 0
-            frames = 0
+        maxDelivery = maxOf(maxDelivery,delivery)
+        val captured = now - delivery.coerceAtLeast(0)
+        if (s.frames.isNotEmpty()) received++
+        shown.sample(s.frames,elapsed,nano,delivery.coerceAtLeast(0))
+        ready.sample(s.readyFrames,elapsed,nano,delivery.coerceAtLeast(0))
+
+        val h = s.hardware
+        if (h != null) hardwareReads++
+        // Do not attribute a PiP stream or an ambiguous multi-decoder
+        // sample to the foreground clip. Require a sequence of live deltas.
+        val pip = h?.pip ?: -1L
+        val primary = h?.takeUnless { pip >= 0 && previousPip >= 0 && previousPip != pip }
+        previousPip = pip
+        composer.sample(primary?.composer ?: -1, captured, elapsed)
+        display.sample(primary?.display ?: -1, captured, elapsed)
+        output.sample(primary?.newFrames ?: -1, captured, elapsed)
+        decoder.sample(primary?.decoded ?: -1, captured, elapsed)
+        // If a valid presentation clock was available, an advancing decoder
+        // or producer alone cannot turn a frozen picture into a pass.
+        if (shown.duration >= 1000) displaySeen = true
+        if (clocks.dropLast(1).any { it.duration >= 1000 }) outputSeen = true
+        val eligible = when {
+            displaySeen -> listOf(shown)
+            outputSeen -> clocks.dropLast(1)
+            else -> clocks
+        }
+        val active = eligible.filter { it.moving }.maxByOrNull { it.duration }
+        if (source != null && (active == null || active.start != stableMs && active.duration == 0L)) resets++
+        source = active
+        if (active == null) {
+            seconds = 0
+            stableMs = 0
+            reason = "нет свежих кадров"
+            // A TV can expose a still launch surface before its hardware
+            // pipeline starts. Give it the whole startup budget.
+            if (startup == 0L && cannotInferSupport) return null
+            return missing(now)
         }
         missingSince = -1L
+        stableMs = active.start
+        if (startup == 0L) startup = stableMs
+        sourceLabel = active.label
         reason = "идёт видео"
-        val spanMs = minOf(elapsed - stableMs, (lastFrame - firstFrame) / MS)
-        seconds = (spanMs / 1000).toInt().coerceIn(0,20)
+        seconds = (active.duration / 1000).toInt().coerceIn(0,20)
         best = maxOf(best, seconds)
         if (seconds < 20) return null
-        if (frames < 200) return finish("unknown", "недостаточная частота кадров")
         return finish("pass", "воспроизведение подтверждено")
     }
 
@@ -202,5 +232,7 @@ internal class TvMeter(val began: Long, val clip: Int) {
         return if (now - missingSince >= MISSING_MS) finish("unknown", reason) else null
     }
 
-    fun report() = "YouTube · $reason · лучший отрезок $best с · сбросов $resets · попытка ${(lastPoll - began) / 1000} с"
+    fun report() = "YouTube · $reason · $sourceLabel · лучший отрезок $best с · сбросов $resets" +
+        " · попытка ${(lastPoll - began) / 1000} с · замеры $confirmed/$polls SF $received AM $hardwareReads" +
+        " · шаг $slowest мс · ответ $maxDelivery мс"
 }

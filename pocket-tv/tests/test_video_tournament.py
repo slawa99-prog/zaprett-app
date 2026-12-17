@@ -268,7 +268,7 @@ if '--same' in sys.argv:
     checkpoint='shared_prefs/video_tournament.xml'
     priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=31 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=32 ' in sh('dumpsys','package',PKG)
     time.sleep(5)
     assert not sh('pidof',PKG,check=False).strip()
     assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
@@ -278,8 +278,8 @@ if '--same' in sys.argv:
     until(lambda:any('2alt4' in n.get('text','') for n in screen()),24,'Upgrade lost 2alt4')
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
     assert 'old-request' not in priv('cat',checkpoint)
-    screenshot('same-160.png')
-    note('Android package upgrade 1.2.13 -> 1.6.0, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    screenshot('same-161.png')
+    note('Android package upgrade 1.2.13 -> 1.6.1, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         # Run the actual reader on the AOSP runner. Only substitute package
         # resolution with the test shell's own UID and point it at two mock files.
@@ -480,7 +480,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.6.0',QA)]:
+    for version,apk in [('1.4.0',previous),('1.6.1',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')

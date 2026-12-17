@@ -233,7 +233,7 @@ class VideoProbeActivity : Activity() {
             intent.getLongExtra("network",0L), { caption.text = it }, { detail ->
                 tvNote = detail
                 if (intent.getBooleanExtra("nativeOnly",false))
-                    end("uncertain","YouTube перестал передавать данные. Стратегия не оценена.")
+                    end("invalid","Прервалась связь с YouTube. Проверка остановлена без смены плеера.")
                 else embedded()
             }, { code, detail, result ->
                 playingInTv = true

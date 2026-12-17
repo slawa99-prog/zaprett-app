@@ -32,6 +32,7 @@ class TvSensorTest {
         assertEquals(284477L,s.updated)
         assertEquals(label,s.title)
         assertEquals(listOf(300L,310L),s.frames)
+        assertEquals(listOf(400L,420L,422L,423L,424L),s.readyFrames)
         assertEquals("",s.mediaId)
         assertFalse(s.toString().contains(label))
         assertEquals(s,sample(active.replace("PLAYING(3)", "3").replace("metadata: ", "metadata:")))
@@ -99,5 +100,56 @@ class TvSensorTest {
         assertEquals(listOf(300L,310L),s.frames)
         val ambiguous = fake.replace("'$surface'", "'$surface' 'SurfaceView[$yt/.Player](BLAST)#110'")
         assertTrue(TvSensor.parse(shell(TvSensor.sampleCommand,ambiguous)).frames.isEmpty())
+    }
+
+    @Test fun hardwareIsStrictlyScopedAndMalformedCountersAreIgnored() {
+        val valid=sample(times=delays + "\nT 177.25\nH 123 - 15 711 0")
+        assertEquals(177250L,valid.capturedMs)
+        assertEquals(TvHardware(123,-1,15,711,0),valid.hardware)
+        for (row in listOf("H 10 5 1 multi 7","H - - - - -","H 123 12 0 0 -\nH 2 3 4 5 6",
+                "H -2 1 - 2 0","H 99 10","H 0 0 4294967296 0 -"))
+            assertNull(sample(times=row).hardware)
+        assertNull(sample(layer="other.client/.activity",times="H 3 4 5 6 7").hardware)
+        assertEquals(-1L,sample(times="T NaN").capturedMs)
+    }
+
+    @Test fun driverFormatIsReadWithoutWritingAndMultipleChannelsAreExcluded() {
+        val root=kotlin.io.path.createTempDirectory("tvdriver").toFile()
+        try {
+            fun sys(path: String, data: String) {
+                val file=java.io.File(root,path)
+                file.parentFile.mkdirs()
+                file.writeText(data+"\n")
+            }
+            sys("class/video_composer/receive_new_count","432")
+            sys("module/aml_media/parameters/display_frame_count","431")
+            sys("module/aml_media/parameters/new_frame_count","434")
+            val channel="vdec channel 0 statistics:\n  frame width : 1920\n frame height : 1080\n  frame count : 511"
+            val status="class/vdec/vdec_status"
+            sys(status,channel)
+            val mock="""
+                dumpsys() {
+                    case "§3 §4" in
+                        'activity activities') echo ' topResumedActivity=ActivityRecord{ee40fa u0 $yt/.ShellActivity t63}';;
+                        'media_session ') printf '%s\n' 'package=$yt' 'active=true' 'state=PlaybackState {state=3, position=4, updated=45}' 'metadata: description=$label, Artist';;
+                        'SurfaceFlinger --list') echo '$surface';;
+                        'SurfaceFlinger --latency') echo '0 0 0';;
+                    esac
+                }
+            """.trimIndent().replace('§','$')
+            fun measure(): TvSample {
+                val cmd=TvSensor.sampleCommand.replace("/sys/",root.absolutePath+"/")
+                val wire=RootCommand { ProcessBuilder("sh","-c",mock+"\n"+it).redirectErrorStream(true).start() }
+                    .run(cmd,"tv-test",5)
+                return TvSensor.parse(wire)
+            }
+            val result=measure()
+            assertTrue(result.session && result.playing)
+            assertTrue(result.capturedMs>0)
+            assertEquals(TvHardware(432,431,434,511),result.hardware)
+            assertEquals(channel+"\n",java.io.File(root,status).readText())
+            sys(status,channel+"\n"+channel.replace("channel 0","channel 1"))
+            assertNull(measure().hardware)
+        } finally { root.deleteRecursively() }
     }
 }

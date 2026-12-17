@@ -51,10 +51,10 @@ def data(package, name):
     return shell('run-as', package, 'cat', 'files/' + name, check=False)
 
 
-def record():
+def record(name='repair'):
     raw = shell('run-as', SV, 'cat', 'shared_prefs/video_tournament.xml', check=False)
     try:
-        return json.loads(ET.fromstring(raw).find("string[@name='repair']").text)
+        return json.loads(ET.fromstring(raw).find(f"string[@name='{name}']").text)
     except (AttributeError, ET.ParseError, ValueError):
         return {}
 
@@ -174,7 +174,20 @@ class Diagnostics(socketserver.StreamRequestHandler):
         raw = shell('sh', files[name], check=False)
         if name == 'probe':
             self.server.snapshots.append(raw)
-            if self.server.controlled:
+            if self.server.controlled == 'series':
+                # Stale SF on every launch. The first strategy has no usable
+                # counter at all. For later trials increment the synthetic
+                # primary video counter only when the fixture posted a frame.
+                if raw.startswith('F ' + TV) and raw.endswith('E ' + TV):
+                    lines = [s for s in raw.splitlines() if s.startswith(('F ', 'S '))]
+                    lines.append('L SurfaceView[' + TV + '/.Fixture](BLAST)#84')
+                    lines.append('0 1000 0')
+                    frames = [n for n in data(TV, 'frames').splitlines() if n.isdigit()]
+                    count = len(frames) if data(SV, 'qa-live') != 'alt1' else 0
+                    lines.append('H %d - - - 0' % count)
+                    lines.append('E ' + TV)
+                    raw = '\n'.join(lines)
+            elif self.server.controlled:
                 raw = collect_frames(raw)
         else:
             note(name + ' -> ' + raw[:80])
@@ -271,6 +284,58 @@ def cancelled(server):
     note('Home cancelled the external test without switching the strategy or stealing focus.')
 
 
+def series(server):
+    # Reproduce 300/300 and an unmeasurable first clip. Five new candidates
+    # must play, the last group must finish, and a second clip must confirm.
+    for package in (SV, TV):
+        assert 'Success' in shell('pm', 'clear', package)
+    server.snapshots = []
+    server.controlled = 'series'
+    note('Series / simulated 300 results, stale SF with controlled primary video counts from fixture draws')
+    shell('pm', 'set-app-links', '--package', TV, '2', 'www.youtube.com', check=False)
+    shell('run-as', SV, 'sh', '-c', 'mkdir -p files && touch files/qa-video-fixture files/qa-events files/qa-tv files/qa-native-series'
+          ' && printf 2alt4 > files/qa-live && printf 2alt4 > files/qa-selection && printf ' + NONCE + ' > files/qa-native')
+    shell('am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER',
+          '-f', '0x10200000', '-n', SV + '/.MainActivity')
+    wait(lambda: any(n.get('text') == 'Открыть YouTube' for n in screen()), 'No home')
+    key('DPAD_LEFT')
+    focus('Подбор',['DPAD_DOWN']*3+['DPAD_UP']*3)
+    key('DPAD_CENTER')
+    focus('Только видеотест',['DPAD_RIGHT']*3)
+    assert any('300/300' in n.get('text','') for n in screen())
+    key('DPAD_CENTER')
+    focus('Запустить',['TAB']*9)
+    key('DPAD_CENTER')
+    def current():
+        return record('run')
+    wait(lambda: current().get('rows'),  'No rows after first measurement', 70)
+    head = current()
+    note('After first clip ' + repr(head['rows']))
+    assert head['rows'][0][:2] == ['alt1','unmeasured'] and head['nativeTv'] and not head['webOnly'], head
+    assert head['orig']=='2alt4' and len(head['q'])==300 and head['direct']=='qa-saved-300'
+    assert data(SV,'qa-selection')=='2alt4'
+    wait(lambda: current().get('p') in ['stopped','paused','done','recover'], 'Ranking stalled', 350)
+    value = current()
+    events = data(TV, 'events')
+    note('Native series events ' + events)
+    note('Native series rows ' + repr(value['rows']))
+    assert value['p']=='done' and value['nativeTv'] and not value['webOnly'], value
+    passed = [r for r in value['rows'] if r[1]=='pass']
+    assert len(passed)==5 and len(value['rows'])==10, value
+    assert all('AM-VC' in row[3] for row in passed)
+    assert value['win']==min(passed,key=lambda r:(r[5]>0,r[4],r[5]))[0]
+    assert data(SV,'qa-live')==data(SV,'qa-selection')==value['win']
+    assert events.count(' launch aqz-KE-bpKQ ')==6 and events.count(' launch M7lc1UVf-VE ')==1
+    assert 'clip=1 final=true invalid=false' in data(SV,'qa-covers')
+    assert 'network' not in data(SV,'qa-events')
+    begins = [int(x) for x in re.findall(r'(\d+) first',events)]
+    ends = [int(x) for x in re.findall(r'(\d+) paused',events)]
+    assert len(begins)==len(ends)==7 and all(y-x>=20000 for x,y in list(zip(begins,ends))[1:])
+    wait(lambda: any('ЛУЧШАЯ ПО ВИДЕО' in n.get('text','') and 'ВЫБРАНА' in n.get('text','') for n in screen()), 'No winner')
+    screenshot('series-done')
+    note('External player: first row skipped, five passes and successful second clip, no new network scan.')
+
+
 def run():
     assert shell('getprop', 'ro.kernel.qemu') == '1' or shell('getprop', 'ro.boot.qemu') == '1'
     assert shell('getprop', 'ro.build.version.sdk') == '34'
@@ -303,8 +368,9 @@ def run():
                 assert healthy(server, controlled=True)
             frozen_video(server)
             cancelled(server)
+            series(server)
         except Exception:
-            note('Last state ' + repr(record()) + ' TV ' + data(TV, 'events'))
+            note('Last state ' + repr(record()) + ' ranking ' + repr(record('run')) + ' TV ' + data(TV, 'events'))
             screenshot('failure')
             (OUT / 'failed-samples.txt').write_text('\n---\n'.join(server.snapshots))
             for service in ('activity activities', 'media_session', 'SurfaceFlinger --list'):

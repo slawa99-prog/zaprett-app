@@ -157,4 +157,78 @@ class TvMeterTest {
             assertEquals("pause",meter.at(2000,sample))
         }
     }
+
+    @Test fun delayedForegroundReplyIsNotAGapInTheVideo() {
+        val meter = TvMeter(began,0)
+        // The extra 800 ms in su used to trigger "нет свежих кадров" at ~16 s.
+        for (i in 1..18) {
+            val t = 1300L*i
+            val sample = video(t).copy(capturedMs=began+t)
+            val outcome = meter.at(t+800,sample)
+            assertEquals(if(i==17 || i==18) "pass" else null,outcome)
+        }
+        assertEquals(20,meter.seconds)
+        assertTrue(meter.report().contains("ответ 800 мс"))
+        val frozen=TvMeter(began,0)
+        for (i in 1..30) {
+            val sample = video(1000).copy(capturedMs=began+i*1000L)
+            assertNotEquals("pass",frozen.at(i*1000L+800,sample))
+        }
+    }
+
+    @Test fun realVideoCounterCanAdvanceWhenPresentationFencesAreStale() {
+        for (kind in listOf("AM-VC","AM-out","AM-new","AM-dec","буферы")) {
+            val meter=TvMeter(began,0)
+            for(i in 1..22) {
+                val t=i*1000L
+                val count=12500L+24*i
+                val stale=video(0)
+                val sample=when(kind) {
+                    "буферы" -> stale.copy(readyFrames=video(t).frames)
+                    "AM-VC" -> stale.copy(hardware=TvHardware(composer=count))
+                    "AM-out" -> stale.copy(hardware=TvHardware(display=count))
+                    "AM-new" -> stale.copy(hardware=TvHardware(newFrames=count))
+                    else -> stale.copy(hardware=TvHardware(decoded=count))
+                }
+                val result=meter.at(t,sample)
+                if(i<=20) assertNull(result)
+            }
+            assertEquals(kind,20,meter.seconds)
+            assertTrue(meter.report(),meter.report().contains(kind))
+        }
+    }
+
+    @Test fun clockSourcesCannotAddTogetherOrDisguiseAFreeze() {
+        for (kind in listOf("pip","seek","jump","same","mixed","freeze","adhoc","lag","missing")) {
+            val meter=TvMeter(began,0)
+            for(i in 1..29) {
+                val t=i*1000L
+                val count=i*25L
+                val s=video(0).copy(position=t,updated=began+t,hardware=TvHardware(composer=count))
+                val sample=when(kind) {
+                    "pip" -> s.copy(hardware=TvHardware(composer=count,pip=count))
+                    "seek" -> s.copy(position=if(i<14)t else t+45000)
+                    "jump" -> s.copy(hardware=TvHardware(composer=count*10))
+                    "same" -> s.copy(hardware=TvHardware(composer=350,decoded=350))
+                    "mixed" -> if(i<14)s else s.copy(hardware=TvHardware(decoded=count))
+                    "freeze" -> s.copy(frames=video(minOf(t,6000L)).frames,readyFrames=video(t).frames)
+                    "adhoc" -> s.copy(ad=i==14)
+                    "lag" -> s.copy(capturedMs=began+t-3200)
+                    else -> s.copy(layer="")
+                }
+                assertNotEquals(kind,"pass",meter.at(t,sample))
+            }
+        }
+    }
+
+    @Test fun sparseUpdatesAndLongSampleGapsNeverBuyTime() {
+        val meter=TvMeter(began,0)
+        for (i in listOf(1,2,3,7,8,9,10,11,15,16,17,18,19,20,21,22,23,24)) {
+            val t=i*1000L
+            val sample=video(0).copy(hardware=TvHardware(display=23L*i))
+            assertNull(meter.at(t,sample))
+        }
+        assertTrue(meter.seconds<10)
+        assertTrue(meter.resets>=2)
+    }
 }

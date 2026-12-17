@@ -14,7 +14,10 @@ internal data class TvSample(
     val ad: Boolean = false,
     val frames: List<Long> = emptyList(),
     val layer: String = "",
-    val error: Boolean = false
+    val error: Boolean = false,
+    val capturedMs: Long = -1,
+    val readyFrames: List<Long> = emptyList(),
+    val hardware: TvHardware? = null
 ) {
     override fun toString() = "TvSample(session=$session,playing=$playing,frames=" + frames.size + ")"
 }
@@ -82,6 +85,41 @@ internal object TvSensor {
         if [ -n "§layer" ]; then
             printf 'L %s\n' "§layer"
             dumpsys -t 1 SurfaceFlinger --latency "§layer" 2>/dev/null | head -n 160
+            # Boot time at the read, before the second foreground check and su exit.
+            if read -r up unused < /proc/uptime; then printf '\nT %s\n' "§up"; fi
+            # Android TV can send hardware video around the app's BufferQueue.
+            # Only fixed, read-only media driver counters on this TV. No frame pixels.
+            num() {
+                for file in "§@"; do
+                    if [ -r "§file" ] && read -r value < "§file"; then
+                        case "§value" in ''|*[!0-9]*) continue;; esac
+                        printf '%s' "§value"
+                        return
+                    fi
+                done
+                printf '%s' '-'
+            }
+            if [ -d /sys/class/video_composer ] || [ -r /sys/class/vdec/vdec_status ] ||
+                [ -d /sys/module/aml_media ] || [ -d /sys/module/amvideo ]; then
+                vc=§(num /sys/class/video_composer/receive_new_count)
+                pip=§(num /sys/class/video_composer/receive_new_count_pip)
+                primary=§(num /sys/module/aml_media/parameters/display_frame_count /sys/module/amvideo/parameters/display_frame_count /sys/module/video/parameters/display_frame_count)
+                new=§(num /sys/module/aml_media/parameters/new_frame_count /sys/module/amvideo/parameters/new_frame_count /sys/module/video/parameters/new_frame_count)
+                decoded=-
+                if [ -r /sys/class/vdec/vdec_status ]; then
+                    decoded=§(awk -F: '
+                        /^[ \t]*vdec channel [0-9]+ statistics:/ { ch++ }
+                        /^[ \t]*frame count[ \t]*:/ && §2 ~ /^[ \t]*[0-9]+[ \t]*§/ { n++; count=§2 }
+                        /^[ \t]*frame width[ \t]*:/ { w=§2+0 }
+                        /^[ \t]*frame height[ \t]*:/ { h=§2+0 }
+                        END {
+                            if (ch > 1 || n > 1) print "multi"
+                            else if (ch == 1 && n == 1 && w >= 144 && h >= 90) printf "%.0f", count+0
+                            else print "-"
+                        }' /sys/class/vdec/vdec_status 2>/dev/null)
+                fi
+                printf 'H %s %s %s %s %s\n' "§vc" "§primary" "§new" "§decoded" "§pip"
+            fi
         fi
         printf '\nE %s\n' "§(top)"
     """.trimIndent().replace('§', '$')
@@ -119,14 +157,14 @@ internal object TvSensor {
         RegexOption.IGNORE_CASE
     )
 
-    // SF's ring buffer contains desired, *actual* and ready timestamps in ns.
-    // 0, negative values and INT64_MAX are not evidence of presented video.
-    private fun presentationTimes(lines: List<String>): List<Long> {
+    // SF columns are desired, actual presentation and buffer-ready times.
+    // Never use the desired presentation time. Reject unfilled/pending fences.
+    private fun times(lines: List<String>, column: Int): List<Long> {
         val times = mutableListOf<Long>()
         for (line in lines) {
             val fields = line.trim().split(numbers)
             if (fields.size != 3 || fields.any { it.toLongOrNull() == null }) continue
-            val actual = fields[1].toLong()
+            val actual = fields[column].toLong()
             if (actual <= 0L || actual == Long.MAX_VALUE) continue
             if (times.isNotEmpty() && actual < times.last()) return emptyList()
             if (times.lastOrNull() != actual) times.add(actual)
@@ -147,9 +185,12 @@ internal object TvSensor {
         val layerLine = lines.indexOfFirst { it.startsWith("L ") }
         if (layerLine >= 0 && lines.count { it.startsWith("L ") } != 1) return TvSample(front)
         val layer = lines.getOrNull(layerLine)?.removePrefix("L ")?.takeIf(surface::matches).orEmpty()
-        val frames = if (layer.isEmpty()) emptyList() else
-            presentationTimes(lines.subList(layerLine + 1, lines.lastIndex))
-        val current = TvSample(front, layer = layer, frames = frames)
+        val stats = if (layer.isEmpty()) emptyList() else lines.subList(layerLine + 1, lines.lastIndex)
+        val captured = stats.singleOrNull { it.startsWith("T ") }?.drop(2)?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it > 0 && it < 1e10 }?.let { (it * 1000).toLong() } ?: -1L
+        val current = TvSample(front, layer = layer, frames = times(stats,1),
+            readyFrames = times(stats,2), capturedMs = captured,
+            hardware = TvHardware.parse(stats.singleOrNull { it.startsWith("H ") }))
 
         val sessions = mutableListOf<MutableList<String>>()
         for (i in 1 until (if (layerLine < 0) lines.lastIndex else layerLine)) {

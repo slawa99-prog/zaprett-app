@@ -97,6 +97,8 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     private val tv=File(dir,"qa-tv")
     private val tcp=File(dir,"qa-tv-tcp")
     private fun trace(s:String){File(dir,"qa-events").appendText(s+"\n")}
+    private val series = File(dir,"qa-native-series").exists()
+    private val seriesNames = listOf("alt1", "2alt2", "2alt3", "2alt4", "2alt5") + (6..300).map { "ALT" + it.toString().padStart(3,'0') }
     private val photo get() = File(dir, "qa-interrupted").exists()
     private val photoNames = listOf("2025_01_06", "2alt2", "2alt3", "2alt4", "2alt5") + (6..300).map { "ALT$it" }
     override fun inspect(): ModuleInfo {
@@ -113,6 +115,8 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
                 }
             } finally { marker.delete() }
         }
+        if (series) return ModuleInfo("v74-sv1","running",selected.readText(),seriesNames,true,
+            bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on",tvTcp="off")
         if (photo) return ModuleInfo("v74-sv1","running","2alt4",photoNames,true,
             bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on")
         val mode=when { !tv.exists() -> "unknown"; tcp.exists() -> "on"; else -> "off" }
@@ -120,7 +124,9 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
             if(selected.exists()) selected.readText() else "BASE",names+"BASE"+(if(tv.exists()) listOf("2alt4") else emptyList()),
             true,bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on",tvTcp=mode)
     }
-    override fun poll()=if(photo) TestSnapshot("interrupted-300","interrupted",300,profile="youtube",
+    override fun poll()=if(series) TestSnapshot("qa-saved-300","completed",300,profile="youtube",restore="ok",
+        results=seriesNames.map { ProbeResult(it,"OK",if (it=="alt1") 4 else 3,4,3,4,3,4) },catalogId="qa-video")
+        else if(photo) TestSnapshot("interrupted-300","interrupted",300,profile="youtube",
         results=photoNames.map { ProbeResult(it,"OK",4,4,4,4,4,4) },catalogId="qa-video")
         else if(!sid.exists()) TestSnapshot() else TestSnapshot(sid.readText(),"completed",names.size,profile="youtube",
         results=names.mapIndexed { i,n -> ProbeResult(n,"OK",10-i,10,0,0,0,0) },restore="ok",catalogId="qa-video")
@@ -155,6 +161,7 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     override fun videoTransition(action:String,session:String,catalog:String,original:String,target:String,direct:Boolean):String {
         check(catalog=="qa-video")
         when {
+            series -> check(direct && session=="qa-saved-300")
             photo -> check(direct && session=="interrupted-300")
             !sid.exists() -> check(direct && session=="")
             else -> check(session==sid.readText())
@@ -164,6 +171,7 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
             "try" -> {
                 val available = when {
                     File(dir,"qa-exhaust").exists() -> emptyList()
+                    series -> seriesNames.take(6)
                     photo -> listOf(photoNames.first())
                     !sid.exists() -> listOf("BASE")
                     File(dir,"qa-real-player").exists() -> listOf("B-slow")

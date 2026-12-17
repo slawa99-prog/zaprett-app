@@ -26,7 +26,19 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
         startedBoot != 0L && startedBoot == boot && activeNetwork != 0L && network == activeNetwork
     val confirming get() = confirmClip >= 0
     val inProgress get() = phase in setOf("ready","switch","playing","commit","recheck","restore","recover")
+    // 1.6.0 saved a sign-in hint even for a missing frame clock.
+    // Present the actionable reason without rewriting the saved queue.
+    val legacyFrameGap get() = phase == "stopped" && rows.isEmpty() && !nativeTv && !webOnly &&
+        tvNote.startsWith("YouTube · нет свежих кадров") && message.contains("Проверьте вход в профиль")
+    val summaryMessage get() = if (legacyFrameGap)
+        "В прошлой проверке не удалось измерить видео. Запустите «Только видеотест»." else message
     val passCount by lazy { rows.count { it.passed } }
+    val unmeasured by lazy { rows.count { it.status == "unmeasured" } }
+    // A missing measurement belongs to the player, not to the strategy.
+    // Skip isolated gaps but never run the whole catalog blind.
+    val lostMeasurements get() = nativeTv && !repair && (
+        rows.takeLast(3).count { it.status == "unmeasured" } == 3 ||
+        (passCount == 0 && unmeasured >= 5))
 
     // A prior app may have counted a player-only run with broken thumbnails.
     // The full network snapshot remains reusable, but these marks cannot win.
@@ -50,12 +62,17 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     }
 
     fun diagnosticText() = buildString {
-        val outcome = if (nativeTv) "в YouTube проверку прошли" else "встроенный тест прошли"
+        val outcome = when {
+            nativeTv -> "в YouTube проверку прошли"
+            !webOnly && rows.isEmpty() -> "без оценки · прошли"
+            else -> "встроенный тест прошли"
+        }
         append("$phase · проверено ${rows.size}/${queue.size} · $outcome $passCount")
+        if (unmeasured > 0) append(" · без замера $unmeasured")
         if (tvNote.isNotEmpty()) append(" · $tvNote")
         if (needsFreshVideo) append(" · старый тест без проверки обложек")
         if (clip == 1) append(if (firstClipError.isEmpty()) " · резервный ролик после пяти неудачных попыток" else " · резервный ролик после отказа плеера")
-        if (message.isNotBlank()) append(" · ").append(message)
+        if (summaryMessage.isNotBlank()) append(" · ").append(summaryMessage)
         if (rows.isNotEmpty()) {
             append("\nРезультаты плеера по порядку проверки:")
             rows.forEachIndexed { i, row ->
@@ -110,8 +127,11 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
                 decoded.rows.size > decoded.queue.size || decoded.queue.any { !PocketProtocol.safeName(it) } ||
                 decoded.queue.distinct().size != decoded.queue.size ||
                 decoded.rows.withIndex().any { (index, row) ->
-                    row.name != decoded.queue[index] || !row.passed &&
-                        row.status !in setOf("no_service","timeout","stall","player_error","no_cover","post_failed","rejected")
+                    row.name != decoded.queue[index] || when (row.status) {
+                        "unmeasured" -> !decoded.nativeTv || decoded.repair || row.startMs != 0L
+                        else -> !row.passed &&
+                            row.status !in setOf("no_service","timeout","stall","player_error","no_cover","post_failed","rejected")
+                    }
                 } || (decoded.phase == "done" && decoded.rows.none { it.passed && it.name == decoded.winner })) return null
             return decoded
         }
@@ -305,6 +325,10 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
             else changed(false)
             return
         }
+        if (v.lostMeasurements && v.passCount < VideoRank.MIN_PASSES) {
+            stop("Приставка не передаёт стабильные данные о кадрах YouTube.",false)
+            return
+        }
         // A common image failure should not consume the entire catalog.
         if (!v.repair && v.passCount == 0 && v.rows.count { it.status == "no_cover" } >= VideoRank.GROUP) {
             stop("На пяти стратегиях видео шло, но обложки не загрузились. Проверьте YouTube на приставке.",false)
@@ -413,9 +437,29 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
             stop(reason.ifBlank { "Проверка прервана." },status=="pause")
             return
         }
-        if (status=="uncertain" || active.nativeTv && !nativeTv || active.webOnly && nativeTv) {
+        if (active.nativeTv && !nativeTv || active.webOnly && nativeTv) {
             store(active.copy(tvNote=reason.take(155)))
-            stop("Не удалось подтвердить видео в YouTube. Проверьте вход в профиль или откройте SmartTube.",false)
+            stop("Плеер изменился. Для сравнения нужен один и тот же плеер.",false)
+            return
+        }
+        if (status=="uncertain") {
+            val attempt=active.copy(nativeTv=nativeTv,tvNote=reason.take(155))
+            when {
+                // A missing second clip is not a reason to commit or reject the winner.
+                nativeTv && active.confirming && active.confirmClip != active.clip -> {
+                    store(attempt.copy(phase="recheck",confirmClip=active.clip,token="",
+                        message="Повторяем проверку на первом ролике."))
+                    changed(false); pauseIfHidden()
+                }
+                nativeTv && !active.repair && !active.confirming && active.owned.isNotBlank() -> {
+                    store(attempt)
+                    record(VideoMark(active.owned,"unmeasured",detail=reason.take(180)))
+                }
+                else -> {
+                    store(attempt)
+                    stop("Не удалось измерить воспроизведение в YouTube. Стратегия без оценки.",false)
+                }
+            }
             return
         }
         val v=active.copy(nativeTv=nativeTv,webOnly=!nativeTv,tvNote=active.tvNote.ifBlank { note.take(155) })

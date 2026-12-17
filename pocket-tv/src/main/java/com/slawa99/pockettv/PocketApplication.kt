@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 data class HelpReport(val title: String = "Что случилось с YouTube?", val detail: String =
-    "Если не идёт обычный ролик, сравните его с аккаунтом и без входа. Для проверки всей приставки выберите «Исправить YouTube».", val ready: Boolean = false, val offline: Boolean = false,
+    "Если не идёт обычный ролик, сравните его с аккаунтом и без входа. Чтобы проверить сеть и видео, нажмите «Исправить YouTube».", val ready: Boolean = false, val offline: Boolean = false,
     val phase: String = "check")
 
 open class PocketApplication : Application() {
@@ -126,6 +126,13 @@ open class PocketApplication : Application() {
         (busy.isEmpty() || busy == STATE_CHECK)
     val awaitingVideo get() = prefs.getBoolean("awaiting_video", false) &&
         feedbackState.readTrial()?.let(::validFeedback)==true
+
+    internal fun expireFeedback() {
+        if (connected && busy.isEmpty() && prefs.getBoolean("awaiting_video",false) && !awaitingVideo) {
+            prefs.edit().remove("awaiting_video").apply()
+            notifyChanged()
+        }
+    }
     val automaticFastStart get() = prefs.getBoolean("automatic_fast_start", true)
     private var foregroundFastCheck = false
     var automaticUpdateCheck: Boolean
@@ -133,8 +140,9 @@ open class PocketApplication : Application() {
         set(value) { prefs.edit().putBoolean("check_updates", value).apply(); notifyChanged() }
     val confirmedName get() = prefs.getString("tv_working_name", "").orEmpty()
     val confirmedAt get() = prefs.getLong("tv_working_at", 0)
-    val canRestore get() = confirmedName in module.strategyNames && module.catalogId.isNotEmpty() &&
+    private val savedWorkingHere get() = confirmedName in module.strategyNames && module.catalogId.isNotEmpty() &&
         prefs.getString("tv_working_catalog", "") == module.catalogId && prefs.getString("tv_working_mode","")==tvTcp
+    val canRestore get() = savedWorkingHere && !prefs.getBoolean("tv_working_suspended",false)
     val selectedConfirmed get() = canRestore && confirmedName == module.selected
     // Keep the setting from before the first change in a sequence. Trying
     // five alternatives should not destroy the easy way back to that setting.
@@ -426,6 +434,10 @@ open class PocketApplication : Application() {
     internal val profileHere get() = connected && profileState.readTrial()?.let {
         it.sameSetup(module,videoNetwork(),video.bootStamp,installedTv)
     }==true
+    internal fun recordPlayerComparison() {
+        if (awaitingVideo && !checkingSmart) feedbackState.readTrial()?.let(::recordProfile)
+        else expireFeedback()
+    }
     internal fun recordProfile(v: TvTrial) {
         if (!changesAllowed || !validFeedback(v) || pendingTv || checkingSmart) {
             notice="Условия изменились. Сравните видео ещё раз."
@@ -437,6 +449,7 @@ open class PocketApplication : Application() {
         // SmartTube result. A comparison supersedes a failure in this setup.
         val edit=prefs.edit().remove("awaiting_video").remove("offer_check")
         if (tvFailedHere) edit.remove("tv_failed_name")
+        if (savedWorkingHere && confirmedName==v.name) edit.remove("tv_working_suspended")
         edit.apply()
         shortState.edit().clear().apply()
         testedTv.remove(v.name)
@@ -599,22 +612,29 @@ open class PocketApplication : Application() {
     private fun storeFeedback(smart: Boolean, ok: Boolean) {
         val edit=prefs.edit().remove("awaiting_video")
         if (!smart && profileHere) {
-            // A plain success can still be signed in. Clearing the comparison
-            // requires an explicit change of answer. Do not lose rollback.
-            edit.remove("offer_check").apply()
-            appendLog("Отзыв · YouTube · ${module.selected} · сравнение профилей сохранено")
-            return
+            if (ok) {
+                // A signed-in success is consistent with the earlier comparison.
+                edit.remove("offer_check").apply()
+                appendLog("Отзыв · YouTube · ${module.selected} · с аккаунтом работает")
+                return
+            }
+            // In this state both feedback dialogs explicitly ask about
+            // playback after signing in. Guest-only is a separate answer.
+            profileState.edit().clear().apply()
         }
         if (smart) {
             if (ok) edit.putString("smart_name",module.selected).putString("smart_catalog",module.catalogId)
             else if (smartConfirmed) edit.remove("smart_name").remove("smart_catalog")
         } else if (ok) {
             edit.remove("before_switch").remove("switch_to").remove("switch_catalog").remove("offer_check")
+                .remove("tv_working_suspended")
                 .putString("tv_working_name",module.selected).putString("tv_working_catalog",module.catalogId)
                 .putString("tv_working_mode",tvTcp).putLong("tv_working_at",System.currentTimeMillis()).remove("tv_failed_name")
             tried.clear()
         } else {
-            if (selectedConfirmed) edit.remove("tv_working_name").remove("tv_working_catalog")
+            // Suppress a failed choice immediately. A subsequent comparison
+            // may establish that the failure was limited to guest playback.
+            if (selectedConfirmed) edit.putBoolean("tv_working_suspended",true)
             edit.putString("tv_failed_name",module.selected).putString("tv_failed_catalog",module.catalogId)
                 .putString("tv_failed_mode",tvTcp).putLong("tv_failed_boot",video.bootStamp).putLong("tv_failed_net",videoNetwork())
             tried.add(module.selected)
@@ -727,7 +747,7 @@ open class PocketApplication : Application() {
                     update.blocksChanges -> "Сначала завершите обновление модуля."
                     snapshot.active -> "Дождитесь окончания подбора."
                     m == null -> "Проверьте доступ к модулю в Magisk."
-                    profileHere -> "С этим аккаунтом видео работало. Проверьте профиль в YouTube."
+                    profileHere -> "По вашему ответу видео работало с аккаунтом. Проверьте профиль в YouTube."
                     else -> video.startRepair(snapshot, m, active.networkHandle, if (canRestore) confirmedName else "")
                 }
                 if (issue != null) help = HelpReport("Восстановление недоступно", issue)

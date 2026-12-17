@@ -412,9 +412,9 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                     changed(false); pauseIfHidden()
                 }
                 status in setOf("stall","timeout","player_error","no_cover") -> {
-                    val failed=VideoMark(name,"post_failed",detail=mark.description() + " " + reason.take(120))
+                    val failed=VideoMark(name,"post_failed",detail=mark.description() + ". " + reason.take(120))
                     store(v.copy(rows=v.rows.map { if(it.name==name) failed else it },confirmClip=-1))
-                    stop("После включения $name проверка не пройдена. " + mark.description(),false)
+                    stop("После включения $name проверка не пройдена. " + mark.description() + ".",false)
                 }
                 else -> stop(reason.ifBlank { "Повторная проверка прервана." },status=="pause")
             }
@@ -428,8 +428,8 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 changed(false);pauseIfHidden()
             }
             status=="clip_unavailable" -> {
-                val detail=if(v.firstClipError.isBlank()) reason else "основной: ${v.firstClipError}; резервный: $reason"
-                stop("YouTube не разрешил воспроизведение контрольного ролика ($detail). Стратегия не оценена.",false)
+                val detail=if(v.firstClipError.isBlank()) reason else "${v.firstClipError} и $reason"
+                stop("Встроенный плеер не открыл видео ($detail). Стратегия не оценена. Проверьте ролик в YouTube.",false)
             }
             mark.passed -> record(mark)
             v.observeOnly && status in setOf("stall","timeout","player_error","no_cover") -> {

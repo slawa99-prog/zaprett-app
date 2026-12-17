@@ -497,7 +497,24 @@ class TvNavigationTest {
         click("video_skip")
         assertFalse(app.awaitingVideo)
         assertFalse(app.smartConfirmed)
+        // The guest-only answer reinstates the earlier success without
+        // changing its time or running a repair, even after a failure.
+        val beforeComparison = app.confirmedAt
+        val callsBefore = fake.calls
+        instrument.runOnMainSync { app.videoOpened() }
+        click("video_profile")
         instrument.runOnMainSync {
+            assertFalse(app.awaitingVideo)
+            assertFalse(app.tvFailedHere)
+            assertTrue(app.selectedConfirmed)
+            assertEquals(beforeComparison, app.confirmedAt)
+            assertEquals(View.GONE,tagged(activity, "smart_repair").visibility)
+            app.repairYoutube()
+            assertFalse(app.checkingRepair)
+            assertEquals(callsBefore, fake.calls)
+            app.videoFailed(false)
+            assertTrue(app.tvFailedHere)
+            assertFalse(app.selectedConfirmed)
             app.videoOpened(true)
             app.videoWorks()
             assertTrue(app.smartConfirmed)

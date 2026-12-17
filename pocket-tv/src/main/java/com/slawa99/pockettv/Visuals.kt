@@ -239,7 +239,7 @@ internal class PocketSurface(private val density: Float, private val hero: Boole
     @Deprecated("Deprecated in Android") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-internal enum class PocketIcon { HOME, HELP, SETTINGS, YOUTUBE, SMARTTUBE, DOWNLOAD, REFRESH, POWER,
+internal enum class PocketIcon { HOME, PROFILE, HELP, SETTINGS, YOUTUBE, SMARTTUBE, DOWNLOAD, REFRESH, POWER,
     CHEVRON, CHECK, CLOSE, LIST, SEARCH, LOG, INFO, COPY, SHARE, BACK, STOP, AUTO, TROPHY, PULSE, GLOBE, PLAY }
 
 /** Geometry is shared and never rebuilt as a view gains focus or a row is recycled. */
@@ -312,6 +312,12 @@ private class PocketGlyph(kind: PocketIcon) {
                     }
                     solid.line(9.9f,7.8f,16.5f,11.9f,9.9f,16f)
                     solid.close()
+                }
+                PocketIcon.PROFILE -> {
+                    addCircle(12f,7.2f,4.2f,Path.Direction.CW)
+                    moveTo(4f,20.8f)
+                    cubicTo(4f,12.3f,20f,12.3f,20f,20.8f)
+                    close()
                 }
                 PocketIcon.HELP -> {
                     addCircle(12f,12f,9f,Path.Direction.CW)

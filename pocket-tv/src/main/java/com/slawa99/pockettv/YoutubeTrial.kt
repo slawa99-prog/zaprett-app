@@ -47,6 +47,7 @@ internal class YoutubeTrial(
     private val task = host.taskId
     private var meter: TvMeter? = null
     private var sawClient = false
+    private var unreadable = 0
     private var left = false
     private var returning = false
     private var done = false
@@ -108,6 +109,7 @@ internal class YoutubeTrial(
                 when {
                     sample.front == TV -> {
                         sawClient = true
+                        unreadable = 0
                         val result = m.tick(sample,now,mono)
                         if (result != null) {
                             val code = when {
@@ -122,6 +124,12 @@ internal class YoutubeTrial(
                     // During cold start Android may briefly report no resumed activity.
                     !sawClient && (sample.front.isEmpty() || sample.front == host.packageName) &&
                         now - m.began < 8000 -> Unit
+                    // A missing dumpsys sample is not a transition to Home.
+                    // Discard the uncertain interval, allow two retries. An
+                    // identified different foreground app still cancels at once.
+                    sawClient && sample.front.isBlank() && ++unreadable <= 2 -> {
+                        if (m.tick(sample,now,mono) != null) { cancel(); return@post }
+                    }
                     else -> { cancel(); return@post }
                 }
                 ui.postDelayed({ poll() }, 530)
@@ -142,6 +150,16 @@ internal class YoutubeTrial(
         }
     }
 
+    private fun stillWatching(): Boolean {
+        repeat(3) { attempt ->
+            if (closed) return false
+            val front = TvSensor.foreground()
+            if (front.isNotBlank()) return !closed && front == TV
+            if (attempt < 2) SystemClock.sleep(300)
+        }
+        return false
+    }
+
     private fun returnHere(code:String, why:String) {
         if (closed || returning) return
         returning = true
@@ -150,7 +168,7 @@ internal class YoutubeTrial(
         caption("Возвращаемся в SV Pocket…")
         worker.execute {
             // Do not steal focus after the user opened Home, settings or another app.
-            if (closed || TvSensor.foreground() != TV || closed) {
+            if (!stillWatching()) {
                 ui.post { if (!closed) cancel() }; return@execute
             }
             val ours = runCatching {

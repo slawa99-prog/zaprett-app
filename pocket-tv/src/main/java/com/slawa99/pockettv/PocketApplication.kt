@@ -244,10 +244,7 @@ open class PocketApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         if (Application.getProcessName() == packageName + ":codecprobe") return
-        if (Application.getProcessName() == packageName + ":videoprobe") {
-            android.webkit.WebView.setDataDirectorySuffix("sv_video_probe")
-            return
-        }
+        if (Application.getProcessName() == packageName + ":videoprobe") return
         // Earlier builds requested a questionnaire on return. Discard its
         // pending tickets without altering the selected strategy or rollback.
         if (prefs.contains("awaiting_video") || prefs.contains("offer_check"))

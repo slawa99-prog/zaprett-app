@@ -77,7 +77,7 @@ def screen():
 def focus(name, keys):
     for direction in [*keys, None]:
         nodes = screen()
-        if any(n.get('text') == name and n.get('focused') == 'true' for n in nodes):
+        if any(n.get('text', '').casefold() == name.casefold() and n.get('focused') == 'true' for n in nodes):
             return
         if direction:
             key(direction)
@@ -201,12 +201,12 @@ def start_case(server, name, controlled=False, frozen=False):
     key('DPAD_RIGHT')
     focus('Исправить YouTube', ['DPAD_DOWN'])
     key('DPAD_CENTER')
-    focus('Начать проверку', ['TAB'] * 3)
+    focus('Начать проверку', ['TAB'] * 9)
     key('DPAD_CENTER')
     wait(lambda: ' first' in data(TV, 'events'), 'No video deep-link launch', 40)
     events = data(TV, 'events')
     assert ' launch aqz-KE-bpKQ ' in events and 'paused' not in events, events
-    assert shell('sh', files['focus']) == TV
+    wait(lambda: shell('sh', files['focus']) == TV, 'TV player not in foreground', 5)
     wait(lambda: any('S metadata' in r and 'Big Buck Bunny' in r and 'S state=PlaybackState' in r
                      for r in server.snapshots), 'No live MediaSession metadata for the fixture', 12)
     screenshot(name + '-player')

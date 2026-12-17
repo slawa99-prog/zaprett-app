@@ -251,6 +251,8 @@ class VideoProbeActivity : Activity() {
         playerTitle.text = "Встроенный видеотест"
         status.text = "Открываем видеоплеер…"
         try {
+            // Native playback must work even when this TV has no WebView provider.
+            WebView.setDataDirectorySuffix("sv_video_probe")
             val w=WebView(this); view=w
             w.setBackgroundColor(Color.BLACK)
             with(w.settings) {

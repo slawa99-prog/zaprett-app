@@ -275,6 +275,35 @@ if '--same' in sys.argv:
     screenshot('same-144.png')
     note('Android package upgrade 1.2.13 -> 1.4.4, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
+        # Run the actual reader on the AOSP runner. Only substitute package
+        # resolution with the test shell's own UID and point it at two mock files.
+        bridge=Path('pocket-tv/src/main/assets/pocket_bridge.sh').read_text()
+        functions=bridge[bridge.index('tv_profile_groups() ('):bridge.index('# Local snapshot for the support log only.')]
+        snippet=Path(tmp)/'tv-log-qa.sh'
+        snippet.write_text(r'''
+MOD=$(mktemp -d /data/local/tmp/svp-log.XXXXXXXX) || exit 1
+trap 'rm -rf "$MOD"' EXIT
+echo version=v74-sv1 > "$MOD/module.prop"
+echo 'config="$config --filter-tcp=443 --hostlist=$MODPATH/list/list-google.txt --option=test --new"' > "$MOD/2alt4.sh"
+cp "$MOD/2alt4.sh" "$MOD/twin.sh"
+require_module() { test -f "$MOD/module.prop"; }
+catalog_directory() { echo "$MOD"; }
+tv_tcp_state() { echo off; }
+tv_uid() { id -u; }
+''' + functions + r'''
+since=$(date +%s)000
+log -p e -t SVReaderFixture 'ERR_CONNECTION_RESET https://sample.googlevideo.com/example-private-fixture' || exit 1
+sleep 1
+tv_evidence "$since"
+''')
+        remote='/data/local/tmp/svp-tv-log-qa.sh'
+        adb('push',snippet,remote)
+        aggregates=sh('/system/bin/sh',remote).splitlines()
+        sh('rm','-f',remote)
+        assert not any('private-fixture' in line for line in aggregates)
+        assert '@@TV_LOG read' in aggregates and '@@TV_SIGNAL VIDEO_HOST 1' in aggregates,aggregates
+        assert '@@PROFILE 1 2alt4' in aggregates and '@@PROFILE 1 twin' in aggregates,aggregates
+        note('AOSP Android logcat: UID/time-filtered synthetic media host failure detected, raw URL absent. Android awk matched duplicate profiles.')
         pkg='com.google.android.youtube.tv'
         launcher_fixture(Path(tmp),pkg,'LEANBACK_LAUNCHER')
         def resumed(package):

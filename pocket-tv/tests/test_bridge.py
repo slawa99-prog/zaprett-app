@@ -211,7 +211,8 @@ esac''',
         fake.write_text(r"""#!/bin/sh
 echo "$*" >>"$POCKET_TV_MODULE/logcmd"
 case "$*" in "-b main -d --uid=10341 -v epoch -T "*".*"*) exit 12;; "-b main -d --uid=10341 -v epoch -T "*) ;; *) exit 11;; esac
-now=$(date +%s)
+# Keep mock log lines inside the trial even when UID resolution crosses a second.
+now=$(($(echo "$8" | cut -d. -f1)+1))
 echo "$((now-20)).000 E MediaCodec failed private-old"
 echo "$now.000 E ERR_NAME_NOT_RESOLVED https://rr3.googlevideo.com/videoplayback?token=private"
 echo "$now.001 E sockettimeoutexception uid=10341 private"

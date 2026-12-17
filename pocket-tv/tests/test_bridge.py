@@ -213,7 +213,7 @@ echo "$*" >>"$POCKET_TV_MODULE/logcmd"
 case "$*" in "-b main -d --uid=10341 -v epoch -T "*".*"*) exit 12;; "-b main -d --uid=10341 -v epoch -T "*) ;; *) exit 11;; esac
 # Keep mock log lines inside the trial even when UID resolution crosses a second.
 now=$(($(echo "$8" | cut -d. -f1)+1))
-echo "$((now-20)).000 E MediaCodec failed private-old"
+echo "$((now-20)).000 E MediaCodec configure failed private-old"
 echo "$now.000 E ERR_NAME_NOT_RESOLVED https://rr3.googlevideo.com/videoplayback?token=private"
 echo "$now.001 E sockettimeoutexception uid=10341 private"
 echo "$now.002 E response code: 403"
@@ -225,6 +225,22 @@ echo "$now.007 E ERR_QUIC_PROTOCOL_ERROR"
 echo "$now.008 E NoRouteToHostException"
 echo "$now.009 E DRMsessionexception"
 echo "$now.010 E HTTP/2 4031"
+echo "$now.011 W MediaCodec: failed to set dataspace on surface (private)"
+echo "$now.012 D MediaCodec: Allocating component failed, try next one. private"
+echo "$now.013 I MediaCodec: release failed private"
+i=0
+while [ "$i" -lt 40 ]; do
+  echo "$now.014 W MediaCodec: failed to query optional parameter private"
+  i=$((i+1))
+done
+if [ "$HARD" = 1 ]; then
+  echo "$now.015 E MediaCodec: configure failed with err 0x80001000 video/av01"
+  echo "$now.016 E MediaCodec: start failed private audio/opus"
+  echo "$now.017 E MediaCodecVideoDecoderException VP9"
+  echo "$now.018 E decoderinitializationexception aac"
+  echo "$now.019 E MediaCodec: Codec reported err 0xfffffff4 video/avc"
+  echo "$now.020 E AudioTrack: ERROR initializing"
+fi
 exit "$EXIT_CODE"
 """)
         fake.chmod(0o700)
@@ -237,6 +253,15 @@ exit "$EXIT_CODE"
             self.assertIn('@@TV_SIGNAL '+key+' 1',out.splitlines())
         for fragment in ('DECODE','private','https','10341','googlevideo'):
             self.assertNotIn(fragment,out)
+        for key in ('MC_SURFACE','MC_RETRY','MC_RELEASE'):
+            self.assertIn('@@TV_SIGNAL '+key+' 1',out.splitlines())
+        self.assertIn('@@TV_SIGNAL MC_OTHER 40',out.splitlines())
+        explicit=run('tv-evidence',choice=start,EXIT_CODE='0',HARD='1')
+        for label in ('DECODE 5','MC_INIT 1','MC_CONFIG 1','MC_START 1','MC_CODEC 2','MC_RESOURCE 2',
+                      'MC_AUDIO 2','MC_VIDEO 3','AVC 1','AV1 1','VP9 1','OPUS 1','AAC 1','AUDIO_OUT 1'):
+            self.assertIn('@@TV_SIGNAL '+label,explicit.splitlines())
+        for forbidden in ('private','0x80001000','0xfffffff4','https','10341'):
+            self.assertNotIn(forbidden,explicit)
         self.assertIn('-T '+start[:10]+'.'+start[10:],(self.mod/'logcmd').read_text())
         failed=run('tv-evidence',choice=start,EXIT_CODE='1')
         self.assertNotIn('@@TV_SIGNAL',failed)
@@ -245,7 +270,7 @@ exit "$EXIT_CODE"
             run('tv-evidence',False,choice=bad)
         for bad in ({'TEST_OTHER':'10341'},{'TEST_USER':'10'}):
             self.assertIn('@@TV_LOG unavailable',run('tv-evidence',choice=start,**bad))
-        self.assertEqual(2,len((self.mod/'logcmd').read_text().splitlines()))
+        self.assertEqual(3,len((self.mod/'logcmd').read_text().splitlines()))
         self.assertEqual(['restart'],(self.mod/'calls').read_text().splitlines())
 
     def test_tv_catalog_grouping_is_data_only_and_apply_checks_preconditions(self):

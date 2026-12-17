@@ -107,7 +107,7 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     override fun tvEvidence(start: Long): String {
         check(tv.exists() && start>0)
         trace("evidence")
-        return "@@TV_LOG read\n@@TV_SIGNAL TIMEOUT 2\n@@PROFILE 1 2alt4\n@@PROFILE 1 BASE\n@@PROFILE 2 B-slow\n@@PROFILE_END ok"
+        return "@@TV_LOG read\n@@TV_SIGNAL TIMEOUT 2\n@@TV_SIGNAL MC_OTHER 40\n@@PROFILE 1 2alt4\n@@PROFILE 1 BASE\n@@PROFILE 2 B-slow\n@@PROFILE_END ok"
     }
     override fun applyForTv(name:String,expected:ModuleInfo):String {
         check(inspect()==expected && name=="B-slow")

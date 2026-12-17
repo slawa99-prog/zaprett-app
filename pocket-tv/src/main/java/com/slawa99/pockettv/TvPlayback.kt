@@ -23,7 +23,16 @@ internal data class TvTrial(val name: String, val catalog: String, val mode: Str
 internal data class TvEvidence(val log: String, val rule: String, val udp: String,
     val signals: Map<String,Int>, val groups: Map<String,Int>) {
     companion object {
-        private val keys = setOf("DECODE","DRM","HTTP403","HTTP429","HTTP5XX","DNS","TLS","QUIC","RESET","TIMEOUT","ROUTE","VIDEO_HOST")
+        private val codecTags = setOf("AVC","VP9","AV1","AAC","OPUS")
+        private val notes = setOf("MC_OTHER","MC_RETRY","MC_SURFACE","MC_RELEASE")
+        private val connection = setOf("DNS","TLS","QUIC","RESET","TIMEOUT","ROUTE","VIDEO_HOST","NET_IO")
+        private val keys = codecTags + notes + connection + setOf("DECODE","DRM","HTTP403","HTTP429","HTTP5XX",
+            "AUDIO_OUT","STREAM","MC_AUDIO","MC_VIDEO","MC_RESOURCE","MC_INIT","MC_CONFIG","MC_START","MC_CODEC")
+        fun displayReport(saved: String): String {
+            if (!saved.startsWith("SV Pocket 1.4.4 ·") || "DECODE=" !in saved) return saved
+            return saved.substringBefore("\nПроверьте вывод изображения.")+
+                "\nВ 1.4.4 счётчик DECODE включал предупреждения. Для уточнения повторите проверку YouTube TV."
+        }
         fun parse(wire: String, m: ModuleInfo): TvEvidence {
             val lines = wire.lines()
             fun field(key: String) = lines.singleOrNull { it.startsWith("@@$key ") }?.substringAfter(' ')
@@ -51,28 +60,58 @@ internal data class TvEvidence(val log: String, val rule: String, val udp: Strin
         "empty" -> "записей нет"
         else -> "недоступен"
     }
-    fun advice(outcome: TvOutcome): String = when {
-        outcome==TvOutcome.OK -> "Вы подтвердили воспроизведение в приложении YouTube."
-        outcome==TvOutcome.SOUND_ONLY || "DECODE" in signals -> "Проверьте вывод изображения. Выберите качество 480p и попробуйте ещё один ролик."
-        "DRM" in signals -> "В журнале есть ошибка защиты контента. Проверьте другой открытый ролик."
-        "HTTP429" in signals -> "Запросы ограничены (HTTP 429). Прервите повторные попытки и проверьте позже."
-        "HTTP403" in signals -> "Есть отказ сервера (HTTP 403). Проверьте этот ролик в другой сети."
-        "HTTP5XX" in signals -> "Есть ошибка сервера. Попробуйте позже или через другую сеть."
-        "DNS" in signals -> "YouTube сообщил об ошибке DNS. Сравните с другой сетью."
-        "TLS" in signals -> "Ошибка защищённого соединения. Проверьте дату и время приставки."
-        rule=="incomplete" -> "Режим TCP включён, но модуль не подтвердил правила. Проверьте обход."
-        signals.isNotEmpty() -> "YouTube сообщил о проблеме с подключением. Сравните с другой сетью или другим вариантом."
-        log=="unavailable" -> "Коды YouTube недоступны на этой прошивке. Сравните с другой сетью."
-        else -> "YouTube не записал распознанную причину. Проверьте этот же ролик на другом подключении."
+    fun allowAlternatives(outcome: TvOutcome): Boolean {
+        if (outcome==TvOutcome.OK || outcome==TvOutcome.SOUND_ONLY) return false
+        if (signals.keys.any { it in setOf("DRM","HTTP403","HTTP429","HTTP5XX") }) return false
+        return signals.keys.any { it in connection } || ("DECODE" !in signals && "AUDIO_OUT" !in signals)
     }
-    fun report(v: TvTrial, outcome: TvOutcome): String = buildString {
+
+    private fun repeatedIssue(local: String) = codecTags.firstOrNull { tag ->
+        tag in signals && local.split("  ").any { part ->
+            part.substringBefore('=')==tag && part.substringAfter('=') in
+                setOf("OPEN","CONFIG","START","OUTPUT","RESOURCE","TIMEOUT","CRASH","NO_DECODER")
+        }
+    }
+
+    fun advice(outcome: TvOutcome, local: String=""): String {
+        val issue=repeatedIssue(local)
+        return when {
+            outcome==TvOutcome.OK -> "Вы подтвердили воспроизведение в приложении YouTube."
+            "HTTP429" in signals -> "Запросы ограничены (HTTP 429). Прервите повторные попытки и проверьте позже."
+            "HTTP403" in signals -> "Есть отказ сервера (HTTP 403). Проверьте этот ролик в другой сети."
+            "HTTP5XX" in signals -> "Есть ошибка сервера. Попробуйте позже или через другую сеть."
+            "DNS" in signals -> "YouTube сообщил об ошибке DNS. Сравните с другой сетью."
+            "TLS" in signals -> "Ошибка защищённого соединения. Проверьте дату и время приставки."
+            "DRM" in signals -> "В журнале есть ошибка защиты контента. Проверьте другой открытый ролик."
+            "MC_RESOURCE" in signals -> "Декодеру не хватило ресурсов. Перезапустите приставку и откройте YouTube первым."
+            "AUDIO_OUT" in signals -> "Есть ошибка вывода звука. Если включена передача звука без обработки, попробуйте стерео PCM."
+            "DECODE" in signals && issue!=null -> "YouTube сообщил об ошибке $issue. Образец $issue на приставке тоже не прошёл. Перезагрузите приставку и повторите проверку."
+            "DECODE" in signals && "MC_AUDIO" in signals && "MC_VIDEO" !in signals ->
+                "Есть ошибка декодирования аудио. Проверьте другой ролик со стандартной звуковой дорожкой."
+            "DECODE" in signals && "MC_VIDEO" in signals -> "Есть ошибка видеодекодера. Если меню доступно, выберите 480p и сравните."
+            "DECODE" in signals -> "YouTube сообщил об ошибке декодера. Тип потока неизвестен. Сравните с другим роликом."
+            outcome==TvOutcome.SOUND_ONLY -> "Если меню доступно, выберите 480p. Проверьте, появилось ли изображение."
+            "STREAM" in signals -> "Плеер не распознал поток. Проверьте другой ролик."
+            rule=="incomplete" -> "Режим TCP включён, но модуль не подтвердил правила. Проверьте обход."
+            signals.keys.any { it in connection } -> "В журнале есть сетевые ошибки. Сравните этот ролик на другом подключении."
+            log=="unavailable" -> "Коды YouTube недоступны на этой прошивке. Сравните с другой сетью."
+            signals.keys.any { it in notes } -> "Есть сообщения MediaCodec без явной ошибки декодера. Сравните тот же ролик на другом подключении."
+            else -> "YouTube не записал распознанную причину. Проверьте этот же ролик на другом подключении."
+        }
+    }
+
+    fun report(v: TvTrial, outcome: TvOutcome, local: String=""): String = buildString {
         appendLine("YouTube TV ${v.version} · ${v.name} · TCP ${v.mode}")
         appendLine("Ответ пользователя · ${outcome.label}")
-        appendLine("Журнал YouTube · ${logLabel()} · " + signals.entries.joinToString { "${it.key}=${it.value}" }.ifEmpty { "нет распознанных кодов" })
+        val summary=signals.filterKeys { it !in notes }.toSortedMap().entries.joinToString { "${it.key}=${it.value}" }
+        appendLine("Журнал YouTube · ${logLabel()} · " + summary.ifEmpty { "нет распознанных кодов" })
+        val other=signals.filterKeys { it in notes }.toSortedMap().entries.joinToString { "${it.key}=${it.value}" }
+        if (other.isNotEmpty()) appendLine("Прочие сообщения · $other")
+        if (local.isNotEmpty()) appendLine("Без сети · $local")
         if (v.mode=="on") appendLine("Правило TCP · $rule · UDP 443, отклонено с запуска правила (IPv4/IPv6) · $udp")
         val key=groups[v.name]
         if (key!=null) appendLine("Совпадений правила TCP Google в каталоге, включая текущую · ${groups.values.count { it==key }}")
-        append(advice(outcome))
+        append(advice(outcome,local))
     }
 
     // One representative of each distinct configured Google TCP rule. This is

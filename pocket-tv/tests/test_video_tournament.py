@@ -262,7 +262,7 @@ if '--same' in sys.argv:
     checkpoint='shared_prefs/video_tournament.xml'
     priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=28 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=29 ' in sh('dumpsys','package',PKG)
     time.sleep(5)
     assert not sh('pidof',PKG,check=False).strip()
     assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
@@ -273,7 +273,7 @@ if '--same' in sys.argv:
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
     assert 'old-request' not in priv('cat',checkpoint)
     screenshot('same-144.png')
-    note('Android package upgrade 1.2.13 -> 1.4.4, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    note('Android package upgrade 1.2.13 -> 1.4.5, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         # Run the actual reader on the AOSP runner. Only substitute package
         # resolution with the test shell's own UID and point it at two mock files.
@@ -293,6 +293,9 @@ tv_uid() { id -u; }
 ''' + functions + r'''
 since=$(date +%s)000
 log -p e -t SVReaderFixture 'ERR_CONNECTION_RESET https://sample.googlevideo.com/example-private-fixture' || exit 1
+log -p w -t MediaCodec 'failed to set dataspace on surface (private-fixture)' || exit 1
+log -p i -t MediaCodec 'Allocating component failed, try next one.' || exit 1
+log -p e -t MediaCodec 'configure failed with err 0x80001000 video/av01' || exit 1
 sleep 1
 tv_evidence "$since"
 ''')
@@ -302,6 +305,8 @@ tv_evidence "$since"
         sh('rm','-f',remote)
         assert not any('private-fixture' in line for line in aggregates)
         assert '@@TV_LOG read' in aggregates and '@@TV_SIGNAL VIDEO_HOST 1' in aggregates,aggregates
+        for code in ('DECODE 1','MC_CONFIG 1','MC_SURFACE 1','MC_RETRY 1','AV1 1'):
+            assert '@@TV_SIGNAL '+code in aggregates,aggregates
         assert '@@PROFILE 1 2alt4' in aggregates and '@@PROFILE 1 twin' in aggregates,aggregates
         note('AOSP Android logcat: UID/time-filtered synthetic media host failure detected, raw URL absent. Android awk matched duplicate profiles.')
         pkg='com.google.android.youtube.tv'
@@ -366,7 +371,7 @@ tv_evidence "$since"
             until(lambda:any(n.get('text')==label for n in screen()),20,'Missing option '+label)
             key('DPAD_CENTER')
         def tv_return():
-            until(lambda:resumed(pkg),18,'TV did not open')
+            until(lambda:resumed(pkg),35,'TV did not open')
             key('BACK')
             until(lambda:any('Как прошла проверка YouTube TV' in n.get('text','') for n in screen()),24,'Missing TV feedback')
         focus('Проверить YouTube TV',['DPAD_UP']*10)
@@ -379,7 +384,13 @@ tv_evidence "$since"
         until(lambda:any(n.get('text')=='Другие варианты для YouTube TV' for n in screen()),22,'Missing alternatives')
         assert data('qa-events').splitlines()==events,data('qa-events')
         assert data('qa-selection')==data('qa-live')=='2alt4'
-        assert 'TIMEOUT=2' in priv('cat','shared_prefs/tv_trial.xml')
+        trial=priv('cat','shared_prefs/tv_trial.xml')
+        assert 'TIMEOUT=2' in trial and 'MC_OTHER=40' in trial,trial
+        codecs=trial.split('Без сети · ')[1].splitlines()[0].split('Правило')[0]
+        for tag in ('AVC','VP9','AAC','OPUS'):
+            assert tag+'=OK' in codecs,codecs
+        assert 'AV1=' in codecs,codecs
+        note('Off-screen sample decoding on Android emulator. '+codecs[:125])
         screenshot('same-tv-failed.png')
         focus('Другие варианты для YouTube TV',['DPAD_UP']*8+['DPAD_DOWN']*2)
         key('DPAD_DOWN')
@@ -426,7 +437,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.4.4',QA)]:
+    for version,apk in [('1.4.0',previous),('1.4.5',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')

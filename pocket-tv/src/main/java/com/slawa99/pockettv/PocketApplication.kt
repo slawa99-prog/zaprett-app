@@ -226,6 +226,7 @@ open class PocketApplication : Application() {
     internal open fun videoProviderAsset() = "video_provider.js"
     override fun onCreate() {
         super.onCreate()
+        if (Application.getProcessName() == packageName + ":codecprobe") return
         if (Application.getProcessName() == packageName + ":videoprobe") {
             android.webkit.WebView.setDataDirectorySuffix("sv_video_probe")
             return
@@ -419,7 +420,7 @@ open class PocketApplication : Application() {
         module.catalogId.isNotBlank() && !snapshot.active && !update.blocksChanges && !video.locksControls
     private val tvState by lazy { getSharedPreferences("tv_trial",MODE_PRIVATE) }
     internal val pendingTv get() = tvState.contains("started")
-    internal val tvReport get() = tvState.getString("report","").orEmpty()
+    internal val tvReport get() = TvEvidence.displayReport(tvState.getString("report","").orEmpty())
     internal var tvChoices: List<String> = emptyList()
         private set
     private var choiceFor: TvTrial? = null
@@ -463,6 +464,9 @@ open class PocketApplication : Application() {
                 "Состояние изменилось. YouTube не запущен. Проверьте текущую стратегию."
             }
             backend.closeYoutubeTv()
+            main.post { busy="Проверяем декодеры без сети…"; notifyChanged() }
+            val probe=CodecProbes.run(this)
+            tvState.edit().putString("probe",probe).apply()
             main.post { opened=true }
         }
     }
@@ -496,7 +500,8 @@ open class PocketApplication : Application() {
         val played=outcome==TvOutcome.OK
         operation("Проверяем сообщения YouTube TV…") {
             val evidence=TvEvidence.parse(runCatching { backend.tvEvidence(v.started) }.getOrDefault(""),checked)
-            val summary=evidence.report(v,outcome)
+            val probe=tvState.getString("probe","").orEmpty()
+            val summary=evidence.report(v,outcome,probe)
             main.post {
                 if (!matchesTrial(v)) {
                     notice="Условия проверки изменились. Ответ не засчитан."
@@ -508,12 +513,11 @@ open class PocketApplication : Application() {
                 val oldTests=video.run?.takeIf { it.catalog==v.catalog }?.rows.orEmpty().mapTo(mutableSetOf()) { it.name }
                 if (played) testedTv.clear() else testedTv.add(v.name)
                 choiceFor=v
-                tvChoices=if (played || outcome==TvOutcome.SOUND_ONLY || evidence.signals.keys.any {
-                    it in setOf("DECODE","DRM","HTTP403","HTTP429","HTTP5XX")
-                }) emptyList() else evidence.alternatives(checked,snapshot,testedTv,oldTests)
+                tvChoices=if (evidence.allowAlternatives(outcome))
+                    evidence.alternatives(checked,snapshot,testedTv,oldTests) else emptyList()
                 storeFeedback(false,played)
                 helpAlternatives=false
-                help=HelpReport("YouTube TV · ${outcome.label}",evidence.advice(outcome),true,phase=if (played) "done" else "tv-failed")
+                help=HelpReport("YouTube TV · ${outcome.label}",evidence.advice(outcome,probe),true,phase=if (played) "done" else "tv-failed")
                 notice="Проверено в YouTube TV · ${v.name}" + if(v.mode=="on") " · TCP" else ""
             }
         }

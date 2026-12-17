@@ -39,6 +39,34 @@ class TvPlaybackTest {
         }
         assertTrue(TvEvidence.parse("@@TV_LOG read\n@@TV_SIGNAL HTTP429 1",m).advice(TvOutcome.ERROR).contains("429"))
     }
+    @Test fun warningsAloneAreNeitherDecoderFailuresNorNetworkErrors() {
+        val e=TvEvidence.parse(wire+"\n@@TV_LOG read\n@@TV_SIGNAL MC_SURFACE 40\n@@TV_SIGNAL MC_RETRY 3",m)
+        assertTrue(e.allowAlternatives(TvOutcome.ERROR))
+        assertFalse(e.allowAlternatives(TvOutcome.OK))
+        val r=e.report(v,TvOutcome.ERROR,"AVC=OK_HW  VP9=OK_SW  AV1=NO_DECODER")
+        assertTrue(r.contains("MC_SURFACE=40") && r.contains("AV1=NO_DECODER"))
+        assertFalse(r.contains("480p") || r.contains("DECODE=") || r.contains("сетевые ошибки"))
+        val old="SV Pocket 1.4.4 · v74-sv1\nЖурнал YouTube · прочитан · DECODE=40\nПроверьте вывод изображения. Выберите качество 480p"
+        assertFalse(TvEvidence.displayReport(old).contains("480p"))
+        assertTrue(TvEvidence.displayReport(old).contains("предупреждения"))
+        assertEquals(r,TvEvidence.displayReport(r))
+    }
+
+    @Test fun explicitDecoderFailuresDoNotOverrideServerRefusalsOrConfirmLocalPlayback() {
+        val raw="@@TV_LOG read\n@@TV_SIGNAL DECODE 2\n@@TV_SIGNAL MC_CONFIG 2\n@@TV_SIGNAL MC_VIDEO 1\n@@TV_SIGNAL VP9 1"
+        val e=TvEvidence.parse(raw,m)
+        assertFalse(e.allowAlternatives(TvOutcome.ERROR))
+        assertTrue(e.advice(TvOutcome.ERROR,"AVC=OK  VP9=CONFIG").contains("образец VP9",true))
+        assertFalse(e.advice(TvOutcome.ERROR,"AVC=OK  VP9=OK  AV1=NO_DECODER").contains("образец",true))
+        val mixed=TvEvidence.parse(raw+"\n@@TV_SIGNAL HTTP403 1",m)
+        assertTrue(mixed.advice(TvOutcome.ERROR).contains("403"))
+        assertFalse(mixed.allowAlternatives(TvOutcome.ERROR))
+        assertTrue(TvEvidence.parse(raw+"\n@@TV_SIGNAL RESET 1",m).allowAlternatives(TvOutcome.ERROR))
+        val audio=TvEvidence.parse("@@TV_LOG read\n@@TV_SIGNAL DECODE 1\n@@TV_SIGNAL MC_AUDIO 1",m)
+        assertTrue(audio.advice(TvOutcome.ERROR).contains("аудио"))
+        assertFalse(audio.advice(TvOutcome.ERROR).contains("480p"))
+        assertTrue(e.advice(TvOutcome.OK).contains("подтвердили"))
+    }
     @Test fun reportIsBoundToOneLaunch() {
         fun valid(a:ModuleInfo=m,net:Long=42,boot:Long=7,now:Long=2030000L,up:Long=31000L,ver:String=v.version)=
             v.current(a,net,boot,now,up,ver)

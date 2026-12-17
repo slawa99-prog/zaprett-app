@@ -1471,7 +1471,7 @@ class MainActivity : Activity() {
             "Модуль включит $target для всей приставки. Интернет может ненадолго прерваться. Выбор сохранится до ручной смены. В диагностике можно вернуть ${app.previousStrategy ?: prior.selected}."
         else "Оставим стратегию $target. Перезапустим только YouTube, без очистки данных."
         AlertDialog.Builder(this).setTitle("Проверить YouTube TV?")
-            .setMessage("$intro\n\nВключите обычный ролик. Через 20–30 секунд или при ошибке вернитесь в SV Pocket и выберите результат.\n\nС вашего согласия SV Pocket проверит сообщения YouTube за эту попытку. В отчёте останутся только типы ошибок и счётчики. Отправка вручную.")
+            .setMessage("$intro\n\nСначала проверим 5 образцов видео и звука без сети (до 14 с). В YouTube откройте обычный ролик и через 20–30 секунд или при ошибке вернитесь сюда.\n\nПосле вашего ответа проверим журнал YouTube за эту попытку. В отчёте только результаты и счётчики. Отправка вручную.")
             .setNegativeButton("Отмена",null)
             .setPositiveButton(if (replace) "Включить и проверить" else "Открыть YouTube TV") { _,_ ->
                 if (clientReady && prior==app.module && app.changesAllowed && !app.pendingTv) {

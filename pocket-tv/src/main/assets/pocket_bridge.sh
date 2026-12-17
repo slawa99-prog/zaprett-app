@@ -562,11 +562,38 @@ tv_evidence() (
                 if (s ~ /err_(connection_)?timed_out|sockettimeoutexception|etimedout/) err["TIMEOUT"]++
                 if (s ~ /err_connection_(closed|refused|reset|aborted)|econnreset|econnrefused|connection reset by peer/) err["RESET"]++
                 if (s ~ /err_(address_unreachable|network_changed|internet_disconnected)|enetunreach|ehostunreach|noroutetohostexception/) err["ROUTE"]++
-                if (s ~ /mediacodec.*(failed|exception|error 0x)|decoderinitializationexception|mediacodecdecoderexception|error_code_decod(ing|er)_|failed to initialize decoder/) err["DECODE"]++
-                if (s ~ /mediadrm.*(failed|exception)|error_code_drm_|drmsessionexception|notprovisionedexception|deniedbyserverexception/) err["DRM"]++
-                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response code|status code|status_code)[ =:]+403([^0-9]|$)/) err["HTTP403"]++
-                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response code|status code|status_code)[ =:]+429([^0-9]|$)/) err["HTTP429"]++
-                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response code|status code|status_code)[ =:]+5[0-9][0-9]([^0-9]|$)/) err["HTTP5XX"]++
+                # MediaCodec also logs unsuccessful probes, fallbacks and
+                # teardown warnings on good playback. Never classify by tag alone.
+                stage=""
+                if (s ~ /mediacodec.*(try next|trying next|fall(ing)? back)/) err["MC_RETRY"]++
+                else if (s ~ /(decoderinitializationexception|error_code_decoder_init_failed|failed to initialize decoder)/) stage="INIT"
+                else if (s ~ /mediacodec.*(configure failed|failed to configure|configurecodec returning error)/) stage="CONFIG"
+                else if (s ~ /mediacodec.*(start failed|failed to start|start returned error)/) stage="START"
+                else if (s ~ /mediacodec.*(codec reported err(or)? [0-9-]|codecexception)|mediacodec(video|audio)?decoderexception|error_code_decod(ing|er)_|mediacodec(video|audio)renderer error/) stage="CODEC"
+                else if (s ~ /mediacodec.*(failed|exception|error 0x)/) {
+                    if (s ~ /surface|dataspace|nativewindow/) err["MC_SURFACE"]++
+                    else if (s ~ /release|flush|disconnect|stop/) err["MC_RELEASE"]++
+                    else err["MC_OTHER"]++
+                }
+                if (stage!="") {
+                    err["DECODE"]++
+                    err["MC_" stage]++
+                    if (s ~ /insufficient.resource|error_reclaimed|0xfffffff4|0x80001000|no_memory|out of memory/) err["MC_RESOURCE"]++
+                    if (s ~ /audio|aac|mp4a|opus|vorbis/) err["MC_AUDIO"]++
+                    if (s ~ /video|av01|av1[. ]|avc|h264|vp9|hevc/) err["MC_VIDEO"]++
+                    if (s ~ /(^|[^a-z0-9])av0?1([^a-z0-9]|$)/) err["AV1"]++
+                    if (s ~ /vp0?9/) err["VP9"]++
+                    if (s ~ /avc|h264/) err["AVC"]++
+                    if (s ~ /aac|mp4a/) err["AAC"]++
+                    if (s ~ /opus/) err["OPUS"]++
+                }
+                if (s ~ /audiotrack.*(init check failed|error initializing|could not create|creation failed)|audiosink.*(initializationexception|writeexception)|error_code_audio_track_/) err["AUDIO_OUT"]++
+                if (s ~ /error_code_drm_|drmsessionexception|notprovisionedexception|deniedbyserverexception|mediadrm(state|reset)exception|mediadrm.*(opensession|providekeyresponse).*failed/) err["DRM"]++
+                if (s ~ /error_code_io_network_connection_failed|httpdatasourceexception|err_internet_disconnected|err_http2_protocol_error/) err["NET_IO"]++
+                if (s ~ /error_code_parsing_|unrecognizedinputformatexception|manifestparserexception/) err["STREAM"]++
+                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response[ _]?code|status[ _]?code)[ =:]+403([^0-9]|$)/) err["HTTP403"]++
+                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response[ _]?code|status[ _]?code)[ =:]+429([^0-9]|$)/) err["HTTP429"]++
+                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response[ _]?code|status[ _]?code)[ =:]+5[0-9][0-9]([^0-9]|$)/) err["HTTP5XX"]++
                 if (s ~ /googlevideo\.com/ && s ~ /err_|fail|timeout|exception|error/) err["VIDEO_HOST"]++
             }
             END {

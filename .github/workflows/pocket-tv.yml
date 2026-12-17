@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@v4
         if: matrix.mode == 'same'
         with:
-          ref: a09818fa6ada31ba2e5a5150d4a130674a9568c0
+          ref: 2f773ea86b63cd9afc3976533a94b7bc48d281c7
           path: qa-legacy
       - name: Build 1.2.13 for the same-strategy upgrade
         if: matrix.mode == 'same'
@@ -158,7 +158,7 @@ jobs:
       - uses: android-actions/setup-android@v4
       - uses: actions/checkout@v4
         with:
-          ref: 43f44c661e11f49c37e6840fd31a1b6425091b00
+          ref: a633d4a5fa5a8f15193fb02b897f50b410d3505e
           path: qa-previous
       - name: Compare progress with the previous release
         run: sudo python3 pocket-tv/tests/test_progress_equivalence.py qa-previous/pocket-tv/src/main/assets/pocket_bridge.sh --measure
@@ -209,7 +209,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sv-pocket-1.4.2
+          name: sv-pocket-1.4.3
           path: |
             pocket-tv/build/outputs/apk/debug/*.apk
             pocket-tv/build/reports/

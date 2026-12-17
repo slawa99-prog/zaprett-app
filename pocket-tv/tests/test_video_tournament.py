@@ -258,15 +258,44 @@ if '--same' in sys.argv:
     screenshot('same-1213.png')
     key('HOME')
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=25 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=26 ' in sh('dumpsys','package',PKG)
     launch()
     until(lambda:any('2alt4' in n.get('text','') for n in screen()),24,'Upgrade lost 2alt4')
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
-    screenshot('same-142.png')
-    note('Android package upgrade 1.2.13 -> 1.4.2, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    screenshot('same-143.png')
+    note('Android package upgrade 1.2.13 -> 1.4.3, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         pkg='com.google.android.youtube.tv'
         launcher_fixture(Path(tmp),pkg,'LEANBACK_LAUNCHER')
+        def resumed(package):
+            return any(package+'/' in l for l in sh('dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l)
+        # A stale "running" state must not launch YouTube while a refresh is pending.
+        key('DPAD_LEFT');key('DPAD_RIGHT')
+        focus('Открыть YouTube',[])
+        key('HOME')
+        priv('touch','files/qa-hold-refresh')
+        try:
+            sh('am','start','-W','--activity-single-top','-n',PKG+'/.MainActivity')
+            until(lambda:data('qa-reading')=='waiting',20,'Foreground refresh not held')
+            until(lambda:any(n.get('text')=='Подождите…' and n.get('focused')=='true' for n in screen()),12,'Pending refresh did not retain focus')
+            key('DPAD_CENTER')
+            assert resumed(PKG) and not resumed(pkg) and not data('qa-events')
+            assert data('qa-reading')=='waiting'
+        finally:
+            priv('rm','-f','files/qa-hold-refresh')
+        until(lambda:any(n.get('text')=='Открыть YouTube' and n.get('focused')=='true' for n in screen()),20,'Refresh did not restore focused launcher')
+        note('OK during a delayed status read kept Home focused and did not open the TV client.')
+        events=[]
+        def check_tv(command, screenshot_name):
+            until(lambda:resumed(pkg),15,'TV launch failed after '+command)
+            key('BACK')
+            until(lambda:any('Как работает YouTube на 2alt4' in n.get('text','') for n in screen()),24,'No TV feedback')
+            screenshot(screenshot_name)
+            tap('Да, сохранить')
+            events.extend([command+' 2alt4','close-youtube'])
+            assert data('qa-selection')==data('qa-live')=='2alt4'
+            assert data('qa-events').splitlines()==events,data('qa-events')
+            assert not record() and not record('repair')
         key('DPAD_LEFT')
         focus('Диагностика',['DPAD_DOWN']*3)
         key('DPAD_CENTER')
@@ -274,15 +303,24 @@ if '--same' in sys.argv:
         screenshot('same-restart.png')
         key('DPAD_CENTER')
         tap('Перезапустить')
-        until(lambda:any(pkg in l for l in sh('dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l),15,'TV launch failed')
-        key('BACK')
-        until(lambda:any('Как работает YouTube на 2alt4' in n.get('text','') for n in screen()),24,'No TV feedback')
-        screenshot('same-feedback.png')
-        tap('Да, сохранить')
-        assert data('qa-selection')==data('qa-live')=='2alt4'
-        assert data('qa-events').splitlines()==['reapply 2alt4','close-youtube'],data('qa-events')
-        assert not record()
+        check_tv('reapply','same-feedback.png')
         note('Remote -> same strategy restart -> stub TV client -> feedback. No tournament or network scan.')
+        off='YouTube через TCP'
+        on='YouTube через TCP · Включено'
+        focus(off,['DPAD_DOWN']*6)
+        screenshot('same-tcp-off.png')
+        key('DPAD_CENTER')
+        tap('Отмена')
+        assert data('qa-events').splitlines()==events and resumed(PKG)
+        for label,confirm,command,after in [(off,'Включить TCP','tv-tcp-on',on),(on,'Вернуть режим','tv-tcp-off',off)]:
+            focus(label,['DPAD_DOWN']*6)
+            key('DPAD_CENTER')
+            tap(confirm)
+            check_tv(command,'same-'+command+'-feedback.png')
+            focus(after,['DPAD_DOWN']*6)
+            screenshot('same-'+command+'.png')
+        priv('sh','-c','[ ! -e files/qa-tv-tcp ]')
+        note('Cancel preserved settings. After explicit confirmations both TCP mode changes relaunched the fixture with 2alt4 untouched. '+str(events))
     sys.exit(0)
 
 if '--covers' in sys.argv:
@@ -303,7 +341,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.4.2',QA)]:
+    for version,apk in [('1.4.0',previous),('1.4.3',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')

@@ -52,8 +52,8 @@ class RootBackend(private val context: Context, private val timings: (String) ->
     override fun inspect(): ModuleInfo = PocketProtocol.module(run("inspect", timeout = 25))
     override fun poll(): TestSnapshot = PocketProtocol.test(run("poll", timeout = 25))
     override fun command(command: String, argument: String): String {
-        require(command in setOf("start", "stop", "restart", "apply", "reapply", "cancel-test", "fast-start"))
-        if (command == "apply" || command == "reapply") require(PocketProtocol.safeName(argument))
+        require(command in setOf("start", "stop", "restart", "apply", "reapply", "tv-tcp-on", "tv-tcp-off", "cancel-test", "fast-start"))
+        if (command in setOf("apply", "reapply", "tv-tcp-on", "tv-tcp-off")) require(PocketProtocol.safeName(argument))
         if (command == "fast-start") {
             require(argument == "on" || argument == "off")
             return run(command, argument, timeout = 25)
@@ -73,7 +73,7 @@ class RootBackend(private val context: Context, private val timings: (String) ->
         require(profile in setOf("youtube", "all"))
         return run("launch-test", profile, id, timeout = 45, native = NativeRuntime.prepare(context))
     }
-    override fun log(): String = run("log", timeout = 30)
+    override fun log(): String = run("log", timeout = 55)
     override fun updateStatus() = ModuleUpdateState.parse(run("update-status", timeout = 25))
     override fun readState(includeModule: Boolean) = PocketProtocol.state(run("state", if (includeModule) "full" else "quick", timeout = 25))
     override fun cancelTest() = PocketProtocol.test(run("cancel-test", timeout = 15))

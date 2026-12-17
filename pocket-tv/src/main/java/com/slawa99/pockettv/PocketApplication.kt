@@ -157,25 +157,39 @@ open class PocketApplication : Application() {
     fun checkOffered() { prefs.edit().putBoolean("offer_check",false).apply() }
     // User-requested recovery of the *same* live setting. No catalog scan,
     // playback tournament, data reset or choice of another strategy.
-    fun reopenYoutubeTv(open: () -> Unit) {
+    val tvTcp: String get() = module.tvTcp
+    fun reopenYoutubeTv(open: () -> Unit) = startTvSession(null, open)
+    fun toggleTvTcp(enabled: Boolean, open: () -> Unit) {
+        if (tvTcp != (if (enabled) "off" else "on")) return
+        startTvSession(if (enabled) "on" else "off", open)
+    }
+
+    private fun startTvSession(mode: String?, open: () -> Unit) {
         if (!changesAllowed) return
         val selection = module.selected
         val catalog = module.catalogId
         if (selection !in module.strategyNames || catalog.isBlank()) return
         var succeeded = false
         operation("Перезапускаем $selection и YouTube…",finished={
-            if (succeeded && changesAllowed && error.isEmpty() && module.selected == selection) open()
+            if (succeeded && changesAllowed && error.isEmpty() && module.selected == selection && module.service == "running") open()
             else if (!succeeded) refreshAfterFailure()
         }) {
-            val result = backend.command("reapply",selection)
+            val result = backend.command(if (mode == null) "reapply" else "tv-tcp-$mode",selection)
             val state = backend.readState()
             val m = state.module ?: error("Не удалось прочитать состояние Pocket.")
-            check(!state.test.active && !state.update.blocksChanges && m.service == "running" &&
-                m.selected == selection && m.catalogId == catalog) { "Не удалось подтвердить запуск $selection." }
-            backend.closeYoutubeTv()
+            val keepStopped = mode == "off" && m.service == "stopped"
+            check(!state.test.active && !state.update.blocksChanges && (m.service == "running" || keepStopped) &&
+                m.selected == selection && m.catalogId == catalog && (mode == null || m.tvTcp == mode)) {
+                "Не удалось подтвердить запуск $selection. Проверьте состояние в диагностике."
+            }
+            if (!keepStopped) backend.closeYoutubeTv()
             main.post {
                 module=m; update=state.update; accept(state.test); connected=true
-                notice="Перезапуск завершён · $selection"
+                notice=when (mode) {
+                    "on" -> "YouTube через TCP · $selection"
+                    "off" -> "Возвращён прежний режим YouTube · $selection"
+                    else -> "Перезапуск завершён · $selection"
+                }
                 appendLog(result.takeLast(800) + "\n$notice · YouTube TV")
                 succeeded=true
             }
@@ -651,6 +665,6 @@ open class PocketApplication : Application() {
             finally { main.post { busy = ""; if (updateOperation) updateRequested = false; notifyChanged(); finished() } }
         }
     }
-    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nСессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; ${prefs.getString("fast_start_last", "автопроверка ещё не выполнялась")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
+    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nYouTube TV · режим TCP: $tvTcp\nСессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; ${prefs.getString("fast_start_last", "автопроверка ещё не выполнялась")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
     fun serviceLabel(status: String) = when (status) { "running" -> "включён"; "stopped" -> "выключен"; "degraded" -> "нужен перезапуск"; else -> "состояние неизвестно" }
 }

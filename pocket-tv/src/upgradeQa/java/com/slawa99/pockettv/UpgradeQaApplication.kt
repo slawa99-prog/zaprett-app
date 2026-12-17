@@ -54,12 +54,32 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     private val selected=File(dir,"qa-selection")
     private val live=File(dir,"qa-live")
     private val sid=File(dir,"qa-session")
+    private val tv=File(dir,"qa-tv")
+    private val tcp=File(dir,"qa-tv-tcp")
     private fun trace(s:String){File(dir,"qa-events").appendText(s+"\n")}
     private val photo get() = File(dir, "qa-interrupted").exists()
     private val photoNames = listOf("2025_01_06", "2alt2", "2alt3", "2alt4", "2alt5") + (6..300).map { "ALT$it" }
-    override fun inspect()= if (photo) ModuleInfo("v74-sv1","running","2alt4",photoNames,true,
-        bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on") else ModuleInfo("v74-sv1",if(live.exists() && live.readText()=="off") "stopped" else "running",
-        if(selected.exists()) selected.readText() else "BASE",names+"BASE"+(if(File(dir,"qa-tv").exists()) listOf("2alt4") else emptyList()),true,bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on")
+    override fun inspect(): ModuleInfo {
+        // Hold one foreground refresh while the TV still remembers a running service.
+        val hold=File(dir,"qa-hold-refresh")
+        if (tv.exists() && hold.exists()) {
+            val marker=File(dir,"qa-reading")
+            val deadline=android.os.SystemClock.elapsedRealtime()+60_000
+            marker.writeText("waiting")
+            try {
+                while (hold.exists()) {
+                    check(android.os.SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for refresh release" }
+                    Thread.sleep(100)
+                }
+            } finally { marker.delete() }
+        }
+        if (photo) return ModuleInfo("v74-sv1","running","2alt4",photoNames,true,
+            bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on")
+        val mode=when { !tv.exists() -> "unknown"; tcp.exists() -> "on"; else -> "off" }
+        return ModuleInfo("v74-sv1",if(live.exists() && live.readText()=="off") "stopped" else "running",
+            if(selected.exists()) selected.readText() else "BASE",names+"BASE"+(if(tv.exists()) listOf("2alt4") else emptyList()),
+            true,bootEnabled=true,versionCode=74,catalogId="qa-video",fastStart="on",tvTcp=mode)
+    }
     override fun poll()=if(photo) TestSnapshot("interrupted-300","interrupted",300,profile="youtube",
         results=photoNames.map { ProbeResult(it,"OK",4,4,4,4,4,4) },catalogId="qa-video")
         else if(!sid.exists()) TestSnapshot() else TestSnapshot(sid.readText(),"completed",names.size,profile="youtube",
@@ -69,6 +89,11 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     override fun ensureAutomaticFastStart()=FastStartResult.ALREADY_ON
     override fun closeYoutubeTv() { trace("close-youtube") }
     override fun command(command:String,argument:String): String {
+        if (command=="tv-tcp-on" || command=="tv-tcp-off") {
+            check(tv.exists() && selected.readText()==argument && live.readText()==argument)
+            if (command=="tv-tcp-on") check(tcp.createNewFile()) else check(tcp.delete())
+            trace("$command $argument")
+        }
         if (command=="reapply" || command=="apply") {
             if(command=="reapply") check(argument==inspect().selected)
             trace("$command $argument")

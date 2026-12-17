@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# Except for the reversible fast-start setting on known modules, SV Pocket
-# writes its own state under BASE. Pocket owns all network/firewall operations.
+# The fast-start and opt-in TV transport settings are reversible on known modules.
+# Write application state under BASE. Pocket owns all network/firewall operations.
 umask 077
 BASE="${POCKET_TV_BASE:-/data/adb/pocket-tv}"
 MOD="${POCKET_TV_MODULE:-/data/adb/modules/zapret}"
@@ -355,6 +355,228 @@ confirm_live() {
     sleep 1
     [ "$(live_choice)" = "$1" ]
 }
+# Use the installed module's existing per-application transport option.
+# Read-only on startup. Never write rules, edit other apps' lists or enable
+# the global setting. The separate backup also permits undo after process loss.
+TV_PKG=com.google.android.youtube.tv
+TV_FILE="$MOD/config/quic-block"
+TV_BACKUP="$BASE/tv-transport-backup"
+tv_disabled() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || return 1
+    [ "$(stat -c %s "$1" 2>/dev/null)" -le 16 ] 2>/dev/null || return 1
+    case "$(value "$1")" in off|0|'') return 0 ;; *) return 1 ;; esac
+}
+tv_owned() {
+    [ -d "$TV_BACKUP" ] && [ ! -L "$TV_BACKUP" ] &&
+        { [ -f "$TV_BACKUP/absent" ] || tv_disabled "$TV_BACKUP/original"; } &&
+        [ -f "$TV_FILE" ] && [ ! -L "$TV_FILE" ] &&
+        [ "$(file_hash "$TV_FILE")" = "$(value "$TV_BACKUP/digest")" ] &&
+        [ "$(value "$TV_FILE")" = "$TV_PKG" ]
+}
+tv_tcp_state() (
+    [ -d "$MOD/config" ] && [ ! -L "$MOD/config" ] && [ ! -L "$TV_FILE" ] &&
+        grep -q '^version=v74-sv1[[:space:]]*$' "$MOD/module.prop" &&
+        [ "$(version_code "$MOD")" = 74 ] || { echo unknown; exit; }
+    if tv_owned; then echo on; exit; fi
+    if [ -e "$TV_FILE" ] && ! tv_disabled "$TV_FILE"; then echo external; exit; fi
+    if [ "$(fast_start_mode)" = unsupported ] ||
+       ! grep -q 'apply_quic_block' "$MOD/zapret/zapret.sh" 2>/dev/null; then echo unknown; exit; fi
+    echo off
+)
+# The bundled module resolves package UIDs in the primary Android user.
+# Fail closed on shared UIDs, package ambiguity or secondary profiles.
+tv_uid() (
+    [ "$(timeout -s KILL 4 am get-current-user 2>/dev/null)" = 0 ] || exit 1
+    list=$(timeout -s KILL 6 cmd package list packages -U 2>/dev/null) || exit 1
+    printf '%s\n' "$list" | awk -v pkg="package:$TV_PKG" '
+        $1 ~ /^package:/ && $2 ~ /^uid:[0-9]+$/ {
+            id=substr($2,5); seen[id]++
+            if($1==pkg) {n++;me=id}
+            if($1 ~ /^package:com.google.android.youtube.tv$/ && $1!=pkg) conflict=1
+        }
+        END{if(n==1 && !conflict && me+0>=10000 && me+0<100000 && seen[me]==1) print me;else exit 1}'
+)
+tv_rule() {
+    timeout -s KILL 3 "$1" -t filter -C OUTPUT -j ZAPRET_QUIC >/dev/null 2>&1 &&
+    timeout -s KILL 3 "$1" -t filter -C ZAPRET_QUIC -p udp --dport 443 -m owner --uid-owner "$2" \
+        -j REJECT --reject-with "$3" >/dev/null 2>&1
+}
+tv_ready() {
+    tv_rule iptables "$1" icmp-port-unreachable || return 1
+    if awk '$4=="00" {global=1} END{exit !global}' /proc/net/if_inet6 2>/dev/null; then
+        tv_rule ip6tables "$1" icmp6-port-unreachable || return 1
+    fi
+}
+tv_restore_file() (
+    tv_owned || exit 1
+    if [ -f "$TV_BACKUP/absent" ]; then
+        rm -f "$TV_FILE" || exit 1
+    else
+        tmp=$(mktemp "$MOD/config/.tv-restore.XXXXXX") || exit 1
+        trap 'rm -f "$tmp"' EXIT
+        cp -p "$TV_BACKUP/original" "$tmp" && cmp -s "$tmp" "$TV_BACKUP/original" &&
+            tv_owned && mv -f "$tmp" "$TV_FILE" || exit 1
+    fi
+    rm -f "$TV_BACKUP/absent" "$TV_BACKUP/original" "$TV_BACKUP/digest"
+    rmdir "$TV_BACKUP" 2>/dev/null || :
+)
+tv_set_file() (
+    [ "$(tv_tcp_state)" = off ] || exit 1
+    [ ! -L "$TV_BACKUP" ] || exit 1
+    mkdir -p "$TV_BACKUP" || exit 1
+    rm -f "$TV_BACKUP/absent" "$TV_BACKUP/original" "$TV_BACKUP/digest" || exit 1
+    tmp=$(mktemp "$MOD/config/.tv-mode.XXXXXX") || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    if [ -e "$TV_FILE" ]; then
+        tv_disabled "$TV_FILE" && cp -p "$TV_FILE" "$TV_BACKUP/original" &&
+            cp -p "$TV_FILE" "$tmp" || exit 1
+    else
+        : > "$TV_BACKUP/absent" || exit 1
+    fi
+    printf '%s\n' "$TV_PKG" > "$tmp" || exit 1
+    digest=$(file_hash "$tmp")
+    [ -n "$digest" ] && printf '%s\n' "$digest" > "$TV_BACKUP/digest" || exit 1
+    [ ! -L "$TV_FILE" ] || exit 1
+    if [ -e "$TV_BACKUP/absent" ]; then
+        [ ! -e "$TV_FILE" ] || exit 1
+    else
+        tv_disabled "$TV_FILE" && cmp -s "$TV_FILE" "$TV_BACKUP/original" || exit 1
+    fi
+    mv -f "$tmp" "$TV_FILE" && tv_owned
+)
+tv_restart() {
+    [ "$(value "$MOD/config/current-strategy")" = "$1" ] &&
+        "$SHELL_BIN" "$CLI" restart && confirm_live "$1" &&
+        [ "$(value "$MOD/config/current-strategy")" = "$1" ]
+}
+tv_switch() {
+    require_module; acquire; idle_required
+    goal="$2"
+    [ -n "$goal" ] && [ "$(value "$MOD/config/current-strategy")" = "$goal" ] &&
+        catalog | grep -Fx -- "$goal" >/dev/null || fail 'Стратегия изменилась. Обновите состояние.'
+    svc=$(service_status) || fail 'Не удалось прочитать состояние сервиса.'
+    if [ "$1" = tv-tcp-off ]; then
+        [ "$(tv_tcp_state)" = on ] && tv_restore_file ||
+            fail 'Настройка изменилась вне SV Pocket. Чужие правила сохранены.'
+        if [ "$svc" != stopped ]; then
+            tv_restart "$goal" || fail 'Настройка возвращена. Перезагрузите приставку для перезапуска сервиса.'
+        fi
+        field TV_TCP off; return 0
+    fi
+    [ "$svc" = running ] && confirm_live "$goal" || fail 'Сначала включите текущую стратегию.'
+    uid=$(tv_uid) || fail 'Не удалось однозначно определить приложение YouTube для Android TV в основном профиле.'
+    tv_set_file || fail 'Режим недоступен или настройкой управляет другой модуль. Проверьте журнал.'
+    if tv_restart "$goal"; then
+        # The supervisor installs the per-UID setting just after the worker starts.
+        for delay in 0 1 1 2; do
+            [ "$delay" = 0 ] || sleep "$delay"
+            if tv_owned && tv_ready "$uid" && [ "$(tv_uid)" = "$uid" ] &&
+                [ "$(value "$MOD/config/current-strategy")" = "$goal" ] && confirm_live "$goal"; then
+                field TV_TCP on; return 0
+            fi
+        done
+    fi
+    tv_restore_file || fail 'Режим не подтверждён. Не удалось вернуть настройку. Откройте диагностику.'
+    tv_restart "$goal" || fail 'Режим не подтверждён. Настройка возвращена. Проверьте состояние сервиса.'
+    fail 'Модуль не подтвердил режим TCP для YouTube. Возвращены прежние настройки.'
+}
+
+# Local snapshot for the support log only. No DNS lookups, network probes,
+# module scripts or raw addresses, UIDs, package lists or firewall dumps.
+tv_net_report() (
+    exec 2>/dev/null
+    set -f
+    [ -f "$MOD/module.prop" ] && grep -q '^version=v74-sv1[[:space:]]*$' "$MOD/module.prop" || exit 0
+    printf '\n=== TV network (local, v74-sv1) ===\n'
+    command -v timeout >/dev/null || { echo 'snapshot unavailable'; exit 0; }
+    # DNSCrypt may be restarting while its redirect is still installed.
+    # A listening socket alone does not prove that the upstream responds.
+    d="$MOD/.service"
+    dns=unconfirmed
+    if [ -f "$d/dnscrypt.pid" ] && [ ! -L "$d/dnscrypt.pid" ]; then
+        read -r p rest < "$d/dnscrypt.pid" || :
+        case "$p" in ''|*[!0-9]*|0|1|????????*) : ;;
+            *) if [ "/proc/$p/exe" -ef "$MOD/dnscrypt/dnscrypt-proxy" ] &&
+                    IFS= read -r st < "/proc/$p/stat"; then
+                   set -- ${st##*) }
+                   case "$1" in Z|X|x) dns=dead ;; T|t) dns=stopped ;; [RSDI]) dns="pid=$p state=$1" ;; esac
+               fi ;;
+        esac
+    fi
+    listener() {
+        timeout -s KILL 1 awk -v state="$2" '
+            $2 == "0100007F:1485" && $4 == state {seen=1}
+            END {print NR ? seen+0 : "?"}' "/proc/net/$1" || echo '?'
+    }
+    case "$(timeout -s KILL 2 settings get global private_dns_mode)" in
+        off) pd=off ;; opportunistic) pd=auto ;; hostname) pd=strict ;; *) pd='?' ;;
+    esac
+    printf 'DNSCrypt %s loopback5253(udp/tcp)=%s/%s privateDNS=%s\n' "$dns" "$(listener udp 07)" "$(listener tcp 0A)" "$pd"
+    q=/proc/net/netfilter/nfnetlink_queue
+    if [ ! -r "$q" ] || ! timeout -s KILL 1 awk '
+        $1=="200" && NF>=8 && $3 $6 $7 $8 ~ /^[0-9]+$/ {
+            printf "NFQUEUE 200: bound=1 pending=%d dropped=%d user_dropped=%d seq=%.0f\n",$3,$6,$7,$8
+            found=1
+        }
+        END {if(!found) print "NFQUEUE 200: bound=0"}' "$q"; then echo 'NFQUEUE 200: unknown'; fi
+    # Never output an unfiltered line, including on command failure.
+    { timeout -s KILL 2 ps -A -o PID,ARGS && echo '::complete'; } | awk '
+        $1=="::complete" {ok=1}
+        $1~/^[0-9]+$/ && $2=="com.google.android.youtube.tv" {tv++}
+        $1~/^[0-9]+$/ && $2~/^com\.google\.android\.youtube\.tv:/ {child++}
+        END {if(ok) printf "YouTube TV processes: main=%d children=%d\n",tv,child
+             else print "YouTube TV processes: unknown"}'
+    route_default() {
+        { timeout -s KILL 1 ip "-$1" route show table all && echo '::complete'; } | awk '
+            $1=="default" && $0 !~ / linkdown/ {present=1}
+            $1=="::complete" {ok=1}
+            END {print ok ? present+0 : "?"}'
+    }
+    printf 'Default routes v4/v6=%s/%s\n' "$(route_default 4)" "$(route_default 6)"
+    # -v -S counters are either "-c n bytes" or "[n:bytes]". The packet
+    # counts are for all traffic matching these rules, not a single client.
+    tv_rules() {
+        { timeout -s KILL 2 "$1" -t "$2" -v -S && echo '::complete'; } | awk -v label="$1/$2" -v table="$2" '
+            function packets(key){return !seen[key] ? "-" : missing[key] ? "?" : sprintf("%.0f",total[key])}
+            $1=="::complete" {ok=1}
+            $1=="-A" || $2=="-A" {
+                chain=target=proto=dest=port=side=queue=""; count=-1
+                if ($1 ~ /^\[[0-9]+:[0-9]+\]$/) count=substr($1,2)+0
+                for(i=1;i<NF;i++) {
+                    if ($i=="-A") chain=$(i+1)
+                    if ($i=="-j") target=$(i+1)
+                    if ($i=="-p") proto=$(i+1)
+                    if ($i=="--queue-num") queue=$(i+1)
+                    if ($i=="--to-destination") dest=$(i+1)
+                    if ($i=="-c" && $(i+1)~/^[0-9]+$/) count=$(i+1)+0
+                    if ($i~/^--[ds]ports?$/) {port=$(i+1);side=substr($i,3,1)}
+                }
+                if (chain=="OUTPUT" && target=="ZAPRET_DNS_REDIRECT") dnsjump++
+                if (chain=="POSTROUTING" && target=="ZAPRET_POST") post++
+                if (chain=="PREROUTING" && target=="ZAPRET_PRE") pre++
+                if(proto!="tcp" && proto!="udp") next
+                if(table=="nat") {
+                    if (chain!="ZAPRET_DNS_REDIRECT" || target!="DNAT" || dest!="127.0.0.1:5253" || side!="d" || port!="53") next
+                } else {
+                    if (target!="NFQUEUE" || queue!="200" || port!~/(^|,)443(,|$)/) next
+                    if (!(chain=="ZAPRET_POST" && side=="d") && !(chain=="ZAPRET_PRE" && side=="s")) next
+                }
+                key=proto side; seen[key]=1
+                if(count<0) missing[key]=1; else total[key]+=count
+            }
+            END {
+                if(!ok) print label ": unavailable"
+                else if(table=="nat") printf "DNS redirect: OUTPUT jumps=%d packets udp/tcp=%s/%s\n",dnsjump,packets("udpd"),packets("tcpd")
+                else printf "%s: POST/PRE jumps=%d/%d packets out/in TCP443=%s/%s UDP443=%s/%s\n",label,post,pre,packets("tcpd"),packets("tcps"),packets("udpd"),packets("udps")
+            }'
+    }
+    echo 'All clients, cumulative packets: - absent rule, ? unknown'
+    tv_rules iptables nat
+    tv_rules iptables mangle
+    tv_rules ip6tables mangle
+    exit 0
+)
+
 inspect() {
     phase module
     require_module
@@ -374,6 +596,7 @@ inspect() {
     field SELECTED "$(value "$MOD/config/current-strategy")"
     if [ -f "$MOD/service.sh" ]; then field BOOT 1; else field BOOT 0; fi
     field FAST_START "$(fast_start_mode)"
+    field TV_TCP "$(tv_tcp_state)"
     if grep -q '@@RESULT' "$CLI" && grep -q '@@TESTING' "$CLI"; then field COMPATIBLE 1; else field COMPATIBLE 0; fi
     catalog | sed 's/^/@@STRATEGY /'
 }
@@ -726,6 +949,7 @@ case "${1:-}" in
         reboot ;;
     video-transition) video_transition "$2" "$3" "$4" "$5" "$6" "${7:-ranked}" "${8:-}" ;;
     inspect) inspect ;;
+    tv-tcp-on|tv-tcp-off) tv_switch "$1" "$2" ;;
     auto-fast-start) auto_fast_start ;;
     fast-start) require_module; acquire; idle_required; set_fast_start "$2" ;;
     service-state) process_service_status ;;
@@ -733,6 +957,11 @@ case "${1:-}" in
     poll) poll ;;
     log)
         boot_diagnostics
+        printf 'TV TCP profile: %s\n' "$(tv_tcp_state)"
+        tv_net_report
+        if [ "$(tv_tcp_state)" = on ] && tv_id=$(tv_uid); then
+            if tv_ready "$tv_id"; then echo "YouTube TCP rules: verified"; else echo "YouTube TCP rules: incomplete"; fi
+        fi
         printf '\n=== preflight.log ===\n'
         tail -n 80 "$BASE/preflight.log" 2>/dev/null
         for file in test.log recovery.log runner.log; do

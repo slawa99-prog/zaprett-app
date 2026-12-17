@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PocketProtocolTest {
+    @Test fun tvTransportRequiresAnExplicitState() {
+        for (s in listOf("on","off","external"))
+            assertEquals(s, PocketProtocol.module("@@TV_TCP $s\n@@SELECTED 2alt4").tvTcp)
+        for (s in listOf("@@SELECTED 2alt4","@@TV_TCP global","@@TV_TCP 1"))
+            assertEquals("unknown", PocketProtocol.module(s).tvTcp)
+    }
     @Test fun combinedStatusKeepsLogsAndSectionsSeparate() {
         val output = """
             @@SECTION UPDATE

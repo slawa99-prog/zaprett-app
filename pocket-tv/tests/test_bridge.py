@@ -168,6 +168,79 @@ class BridgeTest(unittest.TestCase):
         (session/'catalog-id').write_text(future+'\n')
         self.assertEqual('@@VIDEO changed', self.call('video-transition','try','old',future,'general',target).stdout.strip())
 
+    def tv_fixture(self):
+        # Use the same feature checks with an isolated module and a test-only
+        # hash. Never touch the device, a real CLI or the host's network.
+        script = self.base/'tv-bridge.sh'
+        content=BRIDGE.read_text()
+        anchor=next(line for line in content.splitlines() if line.startswith('stock_common='))
+        script.write_text(content.replace(anchor,'stock_common='+hashlib.sha256(COMMON.encode()).hexdigest()))
+        (self.mod/'module.prop').write_text('id=zapret\nauthor=sevcator\nversion=v74-sv1\nversionCode=74\n')
+        (self.mod/'zapret').mkdir()
+        (self.mod/'zapret/zapret.sh').write_text('apply_quic_block\n')
+        (self.mod/'strategy/2alt4.sh').write_text('# stub')
+        (self.mod/'config/current-strategy').write_text('2alt4\n')
+        for tool,body in {
+            'am':'test "$1" = get-current-user && echo "${TEST_USER:-0}"',
+            'cmd':'test "$*" = "package list packages -U" || exit 1\necho "package:com.google.android.youtube.tv uid:10341"\necho "package:other uid:${TEST_OTHER:-10423}"',
+            'iptables':r'''echo "$*" >> "$POCKET_TV_MODULE/checked"
+[ "$TEST_FAIL" != 1 ] || exit 1
+case "$*" in
+"-t filter -C OUTPUT -j ZAPRET_QUIC") exit 0 ;;
+"-t filter -C ZAPRET_QUIC -p udp --dport 443 -m owner --uid-owner 10341 -j REJECT --reject-with icmp"*) exit 0 ;;
+*) exit 1 ;;
+esac''',
+            'ip6tables':'exec iptables "$@"',
+        }.items():
+            f=self.bin/tool; f.write_text('#!/bin/sh\n'+body+'\n'); f.chmod(0o700)
+        def run(action,expected=True,choice='2alt4',**env):
+            result=subprocess.run(['/bin/sh',str(script),action,choice],capture_output=True,timeout=12,
+                text=True,env={**self.env,**env})
+            self.assertEqual(expected, result.returncode==0,(action, result.stdout, result.stderr))
+            return result.stdout
+        return run,self.mod/'config/quic-block'
+
+    def test_explicit_tv_transport_is_scoped_verified_and_reversible(self):
+        run,setting=self.tv_fixture()
+        for original in (None,b'off\n',b'0'):
+            if original is not None: setting.write_bytes(original)
+            self.assertIn('@@TV_TCP off',run('inspect'))
+            self.assertIn('@@TV_TCP on',run('tv-tcp-on'))
+            self.assertEqual(b'com.google.android.youtube.tv\n',setting.read_bytes())
+            self.assertIn('@@TV_TCP on',run('inspect'))
+            self.assertIn('--uid-owner 10341',(self.mod/'checked').read_text())
+            self.assertIn('@@TV_TCP off',run('tv-tcp-off'))
+            self.assertEqual(original,setting.read_bytes() if setting.exists() else None)
+        self.assertEqual(['restart']*6,(self.mod/'calls').read_text().splitlines())
+        self.assertEqual('2alt4\n',(self.mod/'config/current-strategy').read_text())
+
+    def test_tv_transport_rejects_conflicts_and_preserves_external_settings(self):
+        run,setting=self.tv_fixture()
+        for external in ('global','1','other.app','com.google.android.youtube.tv'):
+            setting.write_text(external)
+            self.assertIn('@@TV_TCP external',run('inspect'))
+            run('tv-tcp-on',False);run('tv-tcp-off',False)
+            self.assertEqual(external,setting.read_text())
+        setting.unlink()
+        run('tv-tcp-on',False,TEST_USER='10')
+        run('tv-tcp-on',False,TEST_OTHER='10341')
+        run('tv-tcp-on',False,choice='general')
+        self.assertFalse(setting.exists())
+        self.assertFalse((self.mod/'calls').exists())
+        run('tv-tcp-on')
+        setting.write_text('other.app')
+        run('tv-tcp-off',False)
+        self.assertEqual('other.app',setting.read_text())
+
+    def test_tv_transport_rolls_back_if_service_did_not_install_rule(self):
+        run,setting=self.tv_fixture()
+        setting.write_bytes(b'off\n')
+        run('tv-tcp-on',False,TEST_FAIL='1')
+        self.assertEqual(b'off\n',setting.read_bytes())
+        self.assertEqual(['restart','restart'],(self.mod/'calls').read_text().splitlines())
+        self.assertIn('@@TV_TCP off',run('inspect'))
+        self.assertIn('@@SERVICE running',run('inspect'))
+
     def test_same_choice_restarts_directly_and_stale_receipt_is_not_live(self):
         # A sleeping Python child provides a real /proc start time.
         import sys

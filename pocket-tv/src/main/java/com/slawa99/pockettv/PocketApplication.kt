@@ -125,16 +125,17 @@ open class PocketApplication : Application() {
         snapshot.status !in setOf("restoring", "cancelling") && !updateRequested && !update.installing &&
         (busy.isEmpty() || busy == STATE_CHECK)
     val awaitingVideo get() = prefs.getBoolean("awaiting_video", false) &&
-        prefs.getString("video_strategy", "") == module.selected && prefs.getString("video_catalog", "") == module.catalogId
+        prefs.getString("video_strategy", "") == module.selected && prefs.getString("video_catalog", "") == module.catalogId && prefs.contains("checking_smart") &&
+        (prefs.getBoolean("checking_smart",false) || prefs.getString("video_mode","")==tvTcp)
     val automaticFastStart get() = prefs.getBoolean("automatic_fast_start", true)
     private var foregroundFastCheck = false
     var automaticUpdateCheck: Boolean
         get() = prefs.getBoolean("check_updates", true)
         set(value) { prefs.edit().putBoolean("check_updates", value).apply(); notifyChanged() }
-    val confirmedName get() = prefs.getString("working_name", "").orEmpty()
-    val confirmedAt get() = prefs.getLong("working_at", 0)
+    val confirmedName get() = prefs.getString("tv_working_name", "").orEmpty()
+    val confirmedAt get() = prefs.getLong("tv_working_at", 0)
     val canRestore get() = confirmedName in module.strategyNames && module.catalogId.isNotEmpty() &&
-        prefs.getString("working_catalog", "") == module.catalogId
+        prefs.getString("tv_working_catalog", "") == module.catalogId && prefs.getString("tv_working_mode","")==tvTcp
     val selectedConfirmed get() = canRestore && confirmedName == module.selected
     // Keep the setting from before the first change in a sequence. Trying
     // five alternatives should not destroy the easy way back to that setting.
@@ -184,6 +185,7 @@ open class PocketApplication : Application() {
             if (!keepStopped) backend.closeYoutubeTv()
             main.post {
                 module=m; update=state.update; accept(state.test); connected=true
+                if (help.phase=="tv-failed" || help.phase=="done") help=HelpReport()
                 notice=when (mode) {
                     "on" -> "YouTube через TCP · $selection"
                     "off" -> "Возвращён прежний режим YouTube · $selection"
@@ -405,25 +407,169 @@ open class PocketApplication : Application() {
             notice = if (state.active) "Сетевая проверка продолжится в фоне." else state.headline()
         }
     }
-    fun videoOpened() { prefs.edit().putBoolean("awaiting_video", true).putString("video_strategy", module.selected)
-        .putString("video_catalog", module.catalogId).apply(); notifyChanged() }
-    fun videoWorks() {
-        if (!changesAllowed || module.service != "running" || module.selected.isEmpty()) return
-        prefs.edit().remove("before_switch").remove("switch_to").remove("switch_catalog").remove("offer_check")
-            .putString("working_name", module.selected).putString("working_catalog", module.catalogId)
-            .putLong("working_at", System.currentTimeMillis()).putBoolean("awaiting_video", false).apply()
-        tried.clear(); helpAlternatives = false; help = HelpReport("Рабочая стратегия сохранена", "${module.selected}\nВы подтвердили воспроизведение видео. При смене сети проверьте его ещё раз.", true, phase = "done")
-        notice = "Сохранена рабочая стратегия: ${module.selected}"; notifyChanged()
+    // Keep an explicit, short-lived ticket across activity/process recreation.
+    // Opening the ordinary launcher never creates this ticket or reads logcat.
+    @Suppress("DEPRECATION")
+    private fun tvVersion() = runCatching {
+        packageManager.getPackageInfo("com.google.android.youtube.tv",0).versionName
+            ?.takeIf { it.matches(Regex("[0-9.]{1,32}")) }
+    }.getOrNull() ?: "?"
+    internal val tvAvailable get() = connected && module.version=="v74-sv1" &&
+        module.versionCode==74 && module.service=="running" && module.selected in module.strategyNames &&
+        module.catalogId.isNotBlank() && !snapshot.active && !update.blocksChanges && !video.locksControls
+    private val tvState by lazy { getSharedPreferences("tv_trial",MODE_PRIVATE) }
+    internal val pendingTv get() = tvState.contains("started")
+    internal val tvReport get() = tvState.getString("report","").orEmpty()
+    internal var tvChoices: List<String> = emptyList()
+        private set
+    private var choiceFor: TvTrial? = null
+    private val testedTv = linkedSetOf<String>()
+    private fun matchesTrial(v: TvTrial) = v.current(module,videoNetwork(),video.bootStamp,System.currentTimeMillis(),
+        android.os.SystemClock.elapsedRealtime(),tvVersion())
+    internal fun tvChoiceValid() = tvAvailable && choiceFor?.let {
+        it.name==module.selected && it.catalog==module.catalogId && it.mode==tvTcp && it.network==videoNetwork()
+    } == true
+
+    internal fun launchTvCheck(target: String, open: () -> Unit) {
+        val prior=module
+        val network=videoNetwork()
+        if (!changesAllowed || !tvAvailable || network==0L || pendingTv) {
+            notice="Для проверки нужен работающий обход и подключение к сети."
+            notifyChanged()
+            return
+        }
+        val replace=target!=prior.selected
+        if (replace && (!tvChoiceValid() || target !in tvChoices || choiceFor?.version!=tvVersion())) return
+        var opened=false
+        operation(if (replace) "Включаем $target для проверки YouTube…" else "Открываем YouTube TV…",finished={
+            if (opened && changesAllowed && tvAvailable && module.selected==target && videoNetwork()==network) open()
+            else if (!opened) refreshAfterFailure()
+            else { notice="Подключение изменилось. Повторите проверку."; notifyChanged() }
+        }) {
+            if (replace) backend.applyForTv(target,prior)
+            val state=backend.readState()
+            val m=state.module ?: error("Не удалось прочитать состояние Pocket.")
+            main.post {
+                module=m; update=state.update; accept(state.test); connected=true
+                if (replace && m.selected==target && m.catalogId==prior.catalogId && m.service=="running") {
+                    rememberSwitch(prior.selected,target,m.catalogId)
+                    help=HelpReport("Проверка YouTube TV · $target","Если результат не устроит, верните прежнюю стратегию в этом разделе.",true,phase="video")
+                    appendLog("YouTube TV · включена $target · прежняя ${prior.selected}")
+                }
+            }
+            check(m.catalogId==prior.catalogId && m.tvTcp==prior.tvTcp && m.selected==target &&
+                m.service=="running" && !state.test.active && !state.update.blocksChanges && videoNetwork()==network) {
+                "Состояние изменилось. YouTube не запущен. Проверьте текущую стратегию."
+            }
+            backend.closeYoutubeTv()
+            main.post { opened=true }
+        }
     }
-    fun videoFailed() {
+
+    internal fun tvLaunched(at: Long, elapsed: Long) {
+        val network=videoNetwork()
+        if (choiceFor?.let { it.network!=network || it.catalog!=module.catalogId || it.mode!=tvTcp || it.version!=tvVersion() }==true) testedTv.clear()
+        prefs.edit().putBoolean("awaiting_video",false).apply()
+        tvState.edit().putLong("started",at).putLong("elapsed",elapsed).putLong("net",network)
+            .putLong("boot",video.bootStamp).putString("name",module.selected).putString("catalog",module.catalogId)
+            .putString("mode",tvTcp).putString("version",tvVersion()).apply()
+    }
+    internal fun trial(): TvTrial? {
+        if (!pendingTv) return null
+        return with(tvState) {
+            TvTrial(getString("name","").orEmpty(),getString("catalog","").orEmpty(),getString("mode","").orEmpty(),
+                getLong("net",0L),getLong("boot",0L),getLong("started",0L),getLong("elapsed",0L),getString("version","").orEmpty())
+        }
+    }
+    internal fun closeTrial(v: TvTrial, outcome: TvOutcome?) {
+        if (trial()!=v) return
+        tvState.edit().remove("started").apply()
+        if (outcome==null) { notifyChanged(); return }
+        if (!changesAllowed || !matchesTrial(v)) {
+            notice="Условия проверки изменились или прошло больше 5 минут. Ответ не засчитан."
+            notifyChanged()
+            return
+        }
+        checkOffered()
+        val checked=module
+        val played=outcome==TvOutcome.OK
+        operation("Проверяем сообщения YouTube TV…") {
+            val evidence=TvEvidence.parse(runCatching { backend.tvEvidence(v.started) }.getOrDefault(""),checked)
+            val summary=evidence.report(v,outcome)
+            main.post {
+                if (!matchesTrial(v)) {
+                    notice="Условия проверки изменились. Ответ не засчитан."
+                    return@post
+                }
+                val record="SV Pocket ${BuildConfig.VERSION_NAME} · ${module.version}\n$summary"
+                tvState.edit().putString("report",record).apply()
+                appendLog(record)
+                val oldTests=video.run?.takeIf { it.catalog==v.catalog }?.rows.orEmpty().mapTo(mutableSetOf()) { it.name }
+                if (played) testedTv.clear() else testedTv.add(v.name)
+                choiceFor=v
+                tvChoices=if (played || outcome==TvOutcome.SOUND_ONLY || evidence.signals.keys.any {
+                    it in setOf("DECODE","DRM","HTTP403","HTTP429","HTTP5XX")
+                }) emptyList() else evidence.alternatives(checked,snapshot,testedTv,oldTests)
+                storeFeedback(false,played)
+                helpAlternatives=false
+                help=HelpReport("YouTube TV · ${outcome.label}",evidence.advice(outcome),true,phase=if (played) "done" else "tv-failed")
+                notice="Проверено в YouTube TV · ${v.name}" + if(v.mode=="on") " · TCP" else ""
+            }
+        }
+    }
+
+    fun videoOpened(smart: Boolean = false) {
+        prefs.edit().putBoolean("awaiting_video",true).putBoolean("checking_smart",smart)
+            .putString("video_strategy",module.selected).putString("video_catalog",module.catalogId)
+            .putString("video_mode",tvTcp).apply()
+        notifyChanged()
+    }
+    val checkingSmart get() = awaitingVideo && prefs.getBoolean("checking_smart",false)
+    val smartConfirmed get() = prefs.getString("smart_name","")==module.selected &&
+        prefs.getString("smart_catalog","")==module.catalogId && module.catalogId.isNotBlank()
+    val tvFailedHere get() = prefs.getString("tv_failed_name","")==module.selected &&
+        prefs.getString("tv_failed_catalog","")==module.catalogId && prefs.getString("tv_failed_mode","")==tvTcp &&
+        prefs.getLong("tv_failed_boot",0)==video.bootStamp && prefs.getLong("tv_failed_net",0)==videoNetwork()
+    private fun storeFeedback(smart: Boolean, ok: Boolean) {
+        val edit=prefs.edit().putBoolean("awaiting_video",false)
+        if (smart) {
+            if (ok) edit.putString("smart_name",module.selected).putString("smart_catalog",module.catalogId)
+            else if (smartConfirmed) edit.remove("smart_name").remove("smart_catalog")
+        } else if (ok) {
+            edit.remove("before_switch").remove("switch_to").remove("switch_catalog").remove("offer_check")
+                .putString("tv_working_name",module.selected).putString("tv_working_catalog",module.catalogId)
+                .putString("tv_working_mode",tvTcp).putLong("tv_working_at",System.currentTimeMillis()).remove("tv_failed_name")
+            tried.clear()
+        } else {
+            if (selectedConfirmed) edit.remove("tv_working_name").remove("tv_working_catalog")
+            edit.putString("tv_failed_name",module.selected).putString("tv_failed_catalog",module.catalogId)
+                .putString("tv_failed_mode",tvTcp).putLong("tv_failed_boot",video.bootStamp).putLong("tv_failed_net",videoNetwork())
+            tried.add(module.selected)
+        }
+        edit.apply()
+        appendLog("Отзыв · " + (if(smart) "SmartTube" else "YouTube") + " · ${module.selected} · " +
+            if(ok) "работает" else "сбой")
+    }
+    fun videoWorks(smart: Boolean = checkingSmart) {
+        if (!changesAllowed || module.service!="running" || module.selected.isEmpty()) return
+        storeFeedback(smart,true)
+        val client=if (smart) "SmartTube" else "YouTube"
+        helpAlternatives=false
+        help=HelpReport("$client · видео работает","Вы подтвердили просмотр в $client. После смены сети проверьте ещё раз.",true,phase="done")
+        notice="${module.selected} · подтверждено в $client"
+        notifyChanged()
+    }
+    fun videoFailed(smart: Boolean = checkingSmart) {
         if (!changesAllowed) return
-        video.rejectPlayback(module.selected,module.catalogId)
-        appendLog("Отзыв с приставки · ${module.selected} · обложки или видео не работают")
-        helpAlternatives = true
-        if (selectedConfirmed) prefs.edit().remove("working_name").remove("working_catalog").apply()
-        tried.add(module.selected); prefs.edit().putBoolean("awaiting_video", false).apply()
-        help = HelpReport("Попробуем другую стратегию", "Выберите следующую стратегию или верните последнюю рабочую. Если подходящих результатов нет, запустите полный подбор.", true, phase = "alternatives")
-        notice = "Вы сообщили: видео не работает со стратегией ${module.selected}"
+        storeFeedback(smart,false)
+        helpAlternatives=!smart
+        val client=if (smart) "SmartTube" else "YouTube"
+        help=HelpReport("$client · сбой",when {
+            smart -> "Результат YouTube сохранён. Другую стратегию можно выбрать в подборе."
+            tvAvailable -> "Проверьте сам YouTube TV. Результаты SmartTube и встроенного плеера хранятся отдельно."
+            else -> "Попробуйте другую стратегию или верните прежнюю."
+        },true,phase="alternatives")
+        notice="Вы сообщили о сбое в $client · ${module.selected}"
         notifyChanged()
     }
     var checkingRepair = false
@@ -448,7 +594,7 @@ open class PocketApplication : Application() {
                 v.wasOn -> "Помог перезапуск обхода."
                 else -> "Обход включён."
             }
-            help = HelpReport("Видео и обложки проверены", "$action\n20 с подряд  ·  Обложки 2/2  ·  Старт за $start с", true, phase="restored")
+            help = HelpReport("Встроенный тест пройден", "Проверьте ролик в самом YouTube. $action\n20 с подряд  ·  Обложки 2/2  ·  Старт за $start с", true, phase="restored")
         } else {
             help = HelpReport(when {
                 v.exhausted -> "Нужен полный подбор"
@@ -645,6 +791,6 @@ open class PocketApplication : Application() {
             finally { main.post { busy = ""; if (updateOperation) updateRequested = false; notifyChanged(); finished() } }
         }
     }
-    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nYouTube TV · режим TCP: $tvTcp\nСессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nРезультат относится к этой загрузке и сети: ${video.run?.currentFor(video.bootStamp,videoNetwork()) == true}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; модуль ${module.fastStart} · ${prefs.getString("fast_start_foreground", "после замены APK фонового запуска нет")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
+    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nYouTube TV · режим TCP: $tvTcp\nПоследний ручной тест ТВ\n${tvReport.ifBlank { "нет" }}\nСохранённая сессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nРезультат относится к этой загрузке и сети: ${video.run?.currentFor(video.bootStamp,videoNetwork()) == true}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nВосстановление: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; модуль ${module.fastStart} · ${prefs.getString("fast_start_foreground", "после замены APK фонового запуска нет")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
     fun serviceLabel(status: String) = when (status) { "running" -> "включён"; "stopped" -> "выключен"; "degraded" -> "нужен перезапуск"; else -> "состояние неизвестно" }
 }

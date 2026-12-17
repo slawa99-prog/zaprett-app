@@ -219,7 +219,7 @@ def repair_case(name, flags='', session=False, off=False):
         assert result['p']=='done' and result['win']=='B-slow' and result['q'][0]=='BASE'
         assert events==['try BASE','try A-network-first','try B-slow','commit B-slow'],events
         assert data('qa-live')==data('qa-selection')=='B-slow'
-        until(lambda:any(n.get('text')=='Видео и обложки проверены' for n in screen()),20,'No confirmation')
+        until(lambda:any(n.get('text')=='Встроенный тест пройден' for n in screen()),20,'No confirmation')
         focus('Открыть YouTube и проверить видео',[])
         screenshot('repair-result.png')
         sh('am','force-stop',PKG)
@@ -262,7 +262,7 @@ if '--same' in sys.argv:
     checkpoint='shared_prefs/video_tournament.xml'
     priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=26 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=28 ' in sh('dumpsys','package',PKG)
     time.sleep(5)
     assert not sh('pidof',PKG,check=False).strip()
     assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
@@ -272,8 +272,8 @@ if '--same' in sys.argv:
     until(lambda:any('2alt4' in n.get('text','') for n in screen()),24,'Upgrade lost 2alt4')
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
     assert 'old-request' not in priv('cat',checkpoint)
-    screenshot('same-143.png')
-    note('Android package upgrade 1.2.13 -> 1.4.3, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    screenshot('same-144.png')
+    note('Android package upgrade 1.2.13 -> 1.4.4, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         pkg='com.google.android.youtube.tv'
         launcher_fixture(Path(tmp),pkg,'LEANBACK_LAUNCHER')
@@ -331,6 +331,47 @@ if '--same' in sys.argv:
             screenshot('same-'+command+'.png')
         priv('sh','-c','[ ! -e files/qa-tv-tcp ]')
         note('Cancel preserved settings. After explicit confirmations both TCP mode changes relaunched the fixture with 2alt4 untouched. '+str(events))
+        def choose_item(label):
+            # AlertDialog's list (rather than the individual TextView) owns focus.
+            import re
+            item=until(lambda:next((n for n in screen() if n.get('text')==label),None),20,'Missing option '+label)
+            x1,y1,x2,y2=map(int,re.findall(r'\d+',item.get('bounds')))
+            sh('input','tap',(x1+x2)//2,(y1+y2)//2)
+            time.sleep(.5)
+        def tv_return():
+            until(lambda:resumed(pkg),18,'TV did not open')
+            key('BACK')
+            until(lambda:any('Как прошла проверка YouTube TV' in n.get('text','') for n in screen()),24,'Missing TV feedback')
+        focus('Проверить YouTube TV',['DPAD_UP']*10)
+        key('DPAD_CENTER')
+        tap('Открыть YouTube TV')
+        tv_return()
+        screenshot('same-tv-outcome.png')
+        choose_item('Ошибка плеера')
+        events+=['close-youtube','evidence']
+        until(lambda:any(n.get('text')=='Другие варианты для YouTube TV' for n in screen()),22,'Missing alternatives')
+        assert data('qa-events').splitlines()==events,data('qa-events')
+        assert data('qa-selection')==data('qa-live')=='2alt4'
+        assert 'TIMEOUT=2' in priv('cat','shared_prefs/tv_trial.xml')
+        screenshot('same-tv-failed.png')
+        focus('Другие варианты для YouTube TV',['DPAD_UP']*8+['DPAD_DOWN']*2)
+        key('DPAD_CENTER')
+        assert not any(n.get('text') in ('BASE','2alt4') for n in screen())
+        choose_item('B-slow')
+        tap('Включить и проверить')
+        tv_return()
+        tap('Не проверял')
+        events+=['apply B-slow','close-youtube']
+        until(lambda: any(n.get('text')=='Проверить YouTube TV' for n in screen()),22,'Cancel did not release controls')
+        assert data('qa-events').splitlines()==events,data('qa-events')
+        assert data('qa-selection')==data('qa-live')=='B-slow'
+        assert not record() and not record('repair')
+        focus('Вернуть прежнюю стратегию · 2alt4',['DPAD_UP']*6+['DPAD_DOWN']*12)
+        key('DPAD_CENTER')
+        tap('Попробовать')
+        until(lambda:data('qa-selection')==data('qa-live')=='2alt4',18,'Return to 2alt4 failed')
+        assert data('qa-events').splitlines()==events+['apply 2alt4']
+        note('Explicit TV check, separate error feedback, group exclusion, consent, cancellation without another log read, return to 2alt4 OK. Stub client, simulated evidence.')
     sys.exit(0)
 
 if '--covers' in sys.argv:
@@ -351,7 +392,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.4.3',QA)]:
+    for version,apk in [('1.4.0',previous),('1.4.4',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')

@@ -484,6 +484,19 @@ class TvNavigationTest {
         assertFalse(app.notice.contains("Сохранена рабочая"))
         instrument.runOnMainSync { assertEquals("next_strategy", activity.currentFocus?.tag) }
         screenshot(activity, "04-help-next")
+        instrument.runOnMainSync {
+            app.videoOpened(true)
+            app.videoWorks()
+            assertTrue(app.smartConfirmed)
+            assertFalse(app.selectedConfirmed)
+            app.videoFailed(false)
+            assertTrue(app.smartConfirmed)
+            app.videoWorks(false)
+            app.videoFailed(true)
+            assertTrue(app.selectedConfirmed)
+            assertFalse(app.smartConfirmed)
+            app.videoFailed(false)
+        }
 
         click("nav_6"); click("open_updates")
         assertNotNull(app.release)

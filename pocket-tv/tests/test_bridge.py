@@ -187,18 +187,86 @@ class BridgeTest(unittest.TestCase):
 [ "$TEST_FAIL" != 1 ] || exit 1
 case "$*" in
 "-t filter -C OUTPUT -j ZAPRET_QUIC") exit 0 ;;
+"-t filter -v -S ZAPRET_QUIC")
+ echo "[12:1200] -A ZAPRET_QUIC -p udp --dport 443 -m owner --uid-owner 10341 -j REJECT"
+ echo "[91:9100] -A ZAPRET_QUIC -p udp --dport 443 -m owner --uid-owner 10342 -j REJECT";;
 "-t filter -C ZAPRET_QUIC -p udp --dport 443 -m owner --uid-owner 10341 -j REJECT --reject-with icmp"*) exit 0 ;;
 *) exit 1 ;;
 esac''',
             'ip6tables':'exec iptables "$@"',
         }.items():
             f=self.bin/tool; f.write_text('#!/bin/sh\n'+body+'\n'); f.chmod(0o700)
-        def run(action,expected=True,choice='2alt4',**env):
-            result=subprocess.run(['/bin/sh',str(script),action,choice],capture_output=True,timeout=12,
+        def run(action,expected=True,choice='2alt4',extra=(),**env):
+            result=subprocess.run(['/bin/sh',str(script),action,choice,*extra],capture_output=True,timeout=12,
                 text=True,env={**self.env,**env})
             self.assertEqual(expected, result.returncode==0,(action, result.stdout, result.stderr))
             return result.stdout
         return run,self.mod/'config/quic-block'
+
+    def test_tv_evidence_is_scoped_summary_only(self):
+        run,setting=self.tv_fixture()
+        run('tv-tcp-on')
+        self.assertIn('youtube.tv',setting.read_text())
+        fake=self.bin/'logcat'
+        fake.write_text(r"""#!/bin/sh
+echo "$*" >>"$POCKET_TV_MODULE/logcmd"
+case "$*" in "-b main -d --uid=10341 -v epoch -T "*".*"*) exit 12;; "-b main -d --uid=10341 -v epoch -T "*) ;; *) exit 11;; esac
+now=$(date +%s)
+echo "$((now-20)).000 E MediaCodec failed private-old"
+echo "$now.000 E ERR_NAME_NOT_RESOLVED https://rr3.googlevideo.com/videoplayback?token=private"
+echo "$now.001 E sockettimeoutexception uid=10341 private"
+echo "$now.002 E response code: 403"
+echo "$now.003 E HTTP/2 429"
+echo "$now.004 E HTTP status 502"
+echo "$now.005 E SSLHandshakeException"
+echo "$now.006 E ERR_CONNECTION_RESET"
+echo "$now.007 E ERR_QUIC_PROTOCOL_ERROR"
+echo "$now.008 E NoRouteToHostException"
+echo "$now.009 E DRMsessionexception"
+echo "$now.010 E HTTP/2 4031"
+exit "$EXIT_CODE"
+""")
+        fake.chmod(0o700)
+        start=str(int(time.time()*1000)-1500)
+        out=run('tv-evidence',choice=start,EXIT_CODE='0')
+        self.assertIn('@@TV_LOG read',out)
+        self.assertIn('@@TV_RULE ok',out)
+        self.assertIn('@@TV_UDP 12/12',out)
+        for key in ('DNS','VIDEO_HOST','TIMEOUT','HTTP403','HTTP429','HTTP5XX','TLS','RESET','QUIC','ROUTE','DRM'):
+            self.assertIn('@@TV_SIGNAL '+key+' 1',out.splitlines())
+        for fragment in ('DECODE','private','https','10341','googlevideo'):
+            self.assertNotIn(fragment,out)
+        self.assertIn('-T '+start[:10]+'.'+start[10:],(self.mod/'logcmd').read_text())
+        failed=run('tv-evidence',choice=start,EXIT_CODE='1')
+        self.assertNotIn('@@TV_SIGNAL',failed)
+        self.assertIn('@@TV_LOG unavailable',failed)
+        for bad in ('1','123456789012a',str(int(time.time()*1000)-310000)):
+            run('tv-evidence',False,choice=bad)
+        for bad in ({'TEST_OTHER':'10341'},{'TEST_USER':'10'}):
+            self.assertIn('@@TV_LOG unavailable',run('tv-evidence',choice=start,**bad))
+        self.assertEqual(2,len((self.mod/'logcmd').read_text().splitlines()))
+        self.assertEqual(['restart'],(self.mod/'calls').read_text().splitlines())
+
+    def test_tv_catalog_grouping_is_data_only_and_apply_checks_preconditions(self):
+        run,setting=self.tv_fixture()
+        for name,group in [('2alt4','aaa'),("name's special $thing",'aaa'),('general','bbb')]:
+            (self.mod/'strategy'/(name+'.sh')).write_text(
+                'touch "$POCKET_TV_MODULE/forbidden"\n# --filter-tcp=443 /list-google.txt '+name+'\n'
+                'config="$config --filter-tcp=443 --hostlist=$MODPATH/list/list-google.txt --option='+group+' --new"\n')
+        rows=run('tv-evidence',choice=str(int(time.time()*1000))).splitlines()
+        ids={line.split(' ',2)[2]:line.split(' ',2)[1] for line in rows if line.startswith('@@PROFILE ')}
+        self.assertIn('@@PROFILE_END ok',rows)
+        self.assertEqual(ids['2alt4'],ids[self.names[1]])
+        self.assertNotEqual(ids['2alt4'],ids['general'])
+        self.assertFalse((self.mod/'forbidden').exists())
+        catalog=next(x.split()[1] for x in run('inspect').splitlines() if x.startswith('@@CATALOG_ID '))
+        for extra in [('general','off',catalog),('2alt4','on',catalog),('2alt4','off','old')]:
+            run('tv-apply',False,'general',extra=extra)
+        self.assertFalse((self.mod/'calls').exists())
+        self.assertIn('@@APPLIED general',run('tv-apply',True,'general',extra=('2alt4','off',catalog)))
+        self.assertEqual(['strategy','restart'],(self.mod/'calls').read_text().splitlines())
+        self.assertEqual('general\n',(self.mod/'config/current-strategy').read_text())
+        self.assertFalse(setting.exists())
 
     def test_explicit_tv_transport_is_scoped_verified_and_reversible(self):
         run,setting=self.tv_fixture()

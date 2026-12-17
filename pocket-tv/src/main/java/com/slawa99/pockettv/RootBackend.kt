@@ -21,6 +21,8 @@ interface PocketBackend {
     }
     fun cancelTest(): TestSnapshot { command("cancel-test"); return poll() }
     fun installUpdate(file: File, release: ModuleRelease): String = error("Обновление недоступно")
+    fun tvEvidence(start: Long): String = ""
+    fun applyForTv(name: String, expected: ModuleInfo): String = error("Переключение недоступно")
     fun closeYoutubeTv() { error("Перезапуск YouTube недоступен") }
     fun reboot(): String = error("Перезагрузка недоступна")
 }
@@ -48,6 +50,16 @@ class RootBackend(private val context: Context, private val timings: (String) ->
     // Explicit remote action only. Do not clear YouTube data or other profiles.
     override fun closeYoutubeTv() {
         rootCommand.run("/system/bin/am force-stop --user current com.google.android.youtube.tv","youtube-tv",12)
+    }
+    override fun tvEvidence(start: Long): String {
+        require(start in 1_000_000_000_000L..9_999_999_999_999L)
+        return run("tv-evidence",start.toString(),timeout=38)
+    }
+    override fun applyForTv(name: String, expected: ModuleInfo): String {
+        require(name in expected.strategyNames && PocketProtocol.safeName(name) &&
+            PocketProtocol.safeName(expected.selected) && expected.catalogId.matches(Regex("[0-9a-f]{64}")) &&
+            expected.tvTcp in setOf("on","off","external","unknown"))
+        return run("tv-apply", name, expected.selected, expected.tvTcp, expected.catalogId,timeout=300)
     }
     override fun inspect(): ModuleInfo = PocketProtocol.module(run("inspect", timeout = 25))
     override fun poll(): TestSnapshot = PocketProtocol.test(run("poll", timeout = 25))

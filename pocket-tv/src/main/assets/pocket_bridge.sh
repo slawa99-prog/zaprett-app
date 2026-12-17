@@ -481,6 +481,106 @@ tv_switch() {
     fail 'Модуль не подтвердил режим TCP для YouTube. Возвращены прежние настройки.'
 }
 
+# Only for an explicit TV check. Compare the Google-specific TCP stanza,
+# never execute profile files. No paths or rule text leave the device.
+tv_profile_groups() (
+    dir=$(catalog_directory)
+    [ -d "$dir" ] && [ ! -L "$dir" ] || exit 0
+    set --
+    for file in "$dir/"*.sh; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        case "$file" in *'
+'*|*'	'*) continue ;; esac
+        set -- "$@" "$file"
+        [ "$#" -le 1000 ] || exit 0
+    done
+    [ "$#" -gt 0 ] || exit 0
+    timeout -s KILL 4 awk '
+        function emit() {
+            if (rule=="" || name=="") return
+            if (!(rule in ids)) ids[rule]=++n
+            print "@@PROFILE " ids[rule] " " name
+        }
+        FNR==1 {emit(); name=FILENAME; sub(/^.*\//,"",name); sub(/\.sh$/,"",name); rule=""}
+        !/^[ \t]*#/ && /--filter-tcp=/ && /\/list-google\.txt([ "[:space:]]|$)/ {
+            row=$0; sub(/^.*--filter-tcp=/,"",row)
+            sub(/[ \t]*--new.*/,"",row); gsub(/[ \t]+/," ",row)
+            rule=rule "|" row
+        }
+        END {emit()}' "$@" 2>/dev/null && echo '@@PROFILE_END ok'
+)
+# Read counters only for the existing verified per-UID rule. They are
+# cumulative since module start, not a byte count for one video.
+tv_block_count() {
+    { timeout -s KILL 2 "$1" -t filter -v -S ZAPRET_QUIC && echo '::complete'; } |
+    awk -v owner="$2" '
+        $1=="::complete" {ok=1; next}
+        $1=="-A" || $2=="-A" {
+            uid=target=proto=port=chain=""; count=-1
+            if ($1 ~ /^\[[0-9]+:[0-9]+\]$/) count=substr($1,2)+0
+            for (i=1;i<NF;i++) {
+                if ($i=="--uid-owner") uid=$(i+1)
+                if ($i=="-A") chain=$(i+1)
+                if ($i=="-j") target=$(i+1)
+                if ($i=="-p") proto=$(i+1)
+                if ($i=="--dport") port=$(i+1)
+                if ($i=="-c" && $(i+1)~/^[0-9]+$/) count=$(i+1)+0
+            }
+            if (chain=="ZAPRET_QUIC" && uid==owner && target=="REJECT" && proto=="udp" && port=="443") {
+                n++; packets=count
+            }
+        }
+        END {if(ok && n==1 && packets>=0) printf "%.0f\n", packets; else print "?"}'
+}
+# No global logcat fallback, temp file or unfiltered diagnostics. Only
+# selected groups of symptoms, never titles, session IDs, raw lines or URLs.
+tv_evidence() (
+    exec 2>/dev/null
+    require_module
+    grep -q '^version=v74-sv1[[:space:]]*$' "$MOD/module.prop" || exit 1
+    case "$1" in ''|*[!0-9]*) exit 1 ;; esac
+    [ "${#1}" = 13 ] || exit 1
+    since=$(printf '%s' "$1" | cut -c1-10)
+    fraction=$(printf '%s' "$1" | cut -c11-13)
+    now=$(date +%s)
+    [ "$since" -le "$now" ] && [ "$((now-since))" -le 300 ] || exit 1
+    if who=$(tv_uid); then
+        if [ "$(tv_tcp_state)" = on ]; then
+            if tv_ready "$who"; then echo '@@TV_RULE ok'; else echo '@@TV_RULE incomplete'; fi
+            printf '@@TV_UDP %s/%s\n' "$(tv_block_count iptables "$who")" "$(tv_block_count ip6tables "$who")"
+        fi
+        # --uid is mandatory; old logcat versions that reject it return unknown.
+        { timeout -s KILL 4 logcat -b main -d --uid="$who" -v epoch -T "$since.$fraction" '*:V' && echo '::complete'; } |
+        awk -v start="$since.$fraction" -v untiltime="$now" '
+            $0=="::complete" {ok=1;next}
+            $1 ~ /^[0-9]+\.[0-9]+$/ && $1+0>=start+0 && $1+0<untiltime+1 {
+                rows++
+                s=tolower($0)
+                if (s ~ /err_name_not_resolved|unknownhostexception|eai_(again|nodata|noname)|unable to resolve host|err_dns_/) err["DNS"]++
+                if (s ~ /err_(ssl|cert|tls)_|sslhandshakeexception|certpathvalidatorexception|sslpeerunverifiedexception|certificate verify failed/) err["TLS"]++
+                if (s ~ /err_quic_|quicexception/) err["QUIC"]++
+                if (s ~ /err_(connection_)?timed_out|sockettimeoutexception|etimedout/) err["TIMEOUT"]++
+                if (s ~ /err_connection_(closed|refused|reset|aborted)|econnreset|econnrefused|connection reset by peer/) err["RESET"]++
+                if (s ~ /err_(address_unreachable|network_changed|internet_disconnected)|enetunreach|ehostunreach|noroutetohostexception/) err["ROUTE"]++
+                if (s ~ /mediacodec.*(failed|exception|error 0x)|decoderinitializationexception|mediacodecdecoderexception|error_code_decod(ing|er)_|failed to initialize decoder/) err["DECODE"]++
+                if (s ~ /mediadrm.*(failed|exception)|error_code_drm_|drmsessionexception|notprovisionedexception|deniedbyserverexception/) err["DRM"]++
+                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response code|status code|status_code)[ =:]+403([^0-9]|$)/) err["HTTP403"]++
+                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response code|status code|status_code)[ =:]+429([^0-9]|$)/) err["HTTP429"]++
+                if (s ~ /(http(\/[0-9.]+)?( error| response| status)?|response code|status code|status_code)[ =:]+5[0-9][0-9]([^0-9]|$)/) err["HTTP5XX"]++
+                if (s ~ /googlevideo\.com/ && s ~ /err_|fail|timeout|exception|error/) err["VIDEO_HOST"]++
+            }
+            END {
+                if (!ok) {print "@@TV_LOG unavailable"; exit}
+                print (rows ? "@@TV_LOG read" : "@@TV_LOG empty")
+                for (e in err) print "@@TV_SIGNAL " e " " err[e]
+            }'
+    else
+        echo '@@TV_LOG unavailable'
+    fi
+    tv_profile_groups
+    exit 0
+)
+
 # Local snapshot for the support log only. No DNS lookups, network probes,
 # module scripts or raw addresses, UIDs, package lists or firewall dumps.
 tv_net_report() (
@@ -953,6 +1053,7 @@ case "${1:-}" in
         reboot ;;
     video-transition) video_transition "$2" "$3" "$4" "$5" "$6" "${7:-ranked}" "${8:-}" ;;
     inspect) inspect ;;
+    tv-evidence) tv_evidence "$2" ;;
     tv-tcp-on|tv-tcp-off) tv_switch "$1" "$2" ;;
     auto-fast-start) auto_fast_start ;;
     fast-start) require_module; acquire; idle_required; set_fast_start "$2" ;;
@@ -987,13 +1088,18 @@ case "${1:-}" in
     start|stop|restart)
         require_module; acquire; idle_required
         "$SHELL_BIN" "$CLI" "$1" ;;
-    apply|reapply)
+    apply|reapply|tv-apply)
         require_module; acquire; idle_required
         selected="${2:-}"
         case "$selected" in ''|*/*|.|..) fail 'Некорректное имя стратегии.' ;; esac
         catalog | grep -Fx -- "$selected" >/dev/null || fail 'Стратегия отсутствует в установленном каталоге Pocket.'
         before="$(service_status)" || fail 'Не удалось проверить состояние перед подключением.'
         previous="$(value "$MOD/config/current-strategy")"
+        if [ "$1" = tv-apply ]; then
+            [ "$previous" = "$3" ] && [ "$before" = running ] && confirm_live "$previous" &&
+                [ "$(tv_tcp_state)" = "$4" ] && [ "$(catalog_id)" = "$5" ] ||
+                fail 'Параметры изменились. Проверьте текущий выбор в диагностике.'
+        fi
         if [ "$1" = reapply ] && [ "$previous" != "$selected" ]; then
             fail 'Текущая стратегия изменилась. Обновите состояние.'
         fi

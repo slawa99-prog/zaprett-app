@@ -103,7 +103,7 @@ class MainActivity : Activity() {
     }
     private val observer: () -> Unit = {
         render()
-        if (checkingClient != null && clientLeft) app.main.post { askAboutClient() }
+        if ((checkingClient != null && clientLeft) || app.pendingTv) app.main.post { askAboutClient() }
     }
     private var resumed = false
     private val probeRequests = mutableMapOf<Int,String>()
@@ -288,7 +288,7 @@ class MainActivity : Activity() {
         controls[key] = b; parent.addView(b, rowParams()); return b
     }
     private fun controlIcon(key: String): PocketIcon = when (key) {
-        "home_primary", "help_youtube" -> PocketIcon.YOUTUBE
+        "home_primary", "help_youtube", "tv_check" -> PocketIcon.YOUTUBE
         "home_smarttube", "help_smarttube" -> PocketIcon.SMARTTUBE
         "smart_repair", "home_help" -> PocketIcon.PULSE
         "repair_stop" -> PocketIcon.STOP
@@ -303,7 +303,7 @@ class MainActivity : Activity() {
         "restore_strategy", "update_later" -> PocketIcon.BACK
         "help_home" -> PocketIcon.HOME
         "help_setup", "open_about" -> PocketIcon.INFO
-        "open_log", "update_details" -> PocketIcon.LOG
+        "open_log", "update_details", "tv_report" -> PocketIcon.LOG
         "open_strategies" -> PocketIcon.LIST
         "auto_update_check" -> PocketIcon.AUTO
         "open_advanced", "fast_start" -> PocketIcon.SETTINGS
@@ -500,6 +500,14 @@ class MainActivity : Activity() {
                 app.video.run?.repair == true -> app.video.stop("Восстановление остановлено.", false)
             }
         }
+        addControl(body, "tv_check", "Проверить YouTube TV") { confirmTvCheck(app.module.selected) }
+        addControl(body, "tv_options", "Другие варианты для YouTube TV") { otherTvOptions() }
+        addControl(body, "tv_report", "Отчёт YouTube TV") {
+            val text=app.tvReport
+            if (text.isNotBlank()) AlertDialog.Builder(this).setTitle("Последняя проверка YouTube TV").setMessage(text)
+                .setPositiveButton("Поделиться") { _,_ -> shareLog(text) }
+                .setNegativeButton("Закрыть",null).show()
+        }
         addControl(body, "smart_repair", "Исправить YouTube") { startRepair() }
         addControl(body, "diagnose", "Проверить подключение и обход") { app.diagnose() }
         addControl(body, "help_home", "Готово — на главную") { backStack.clear(); showPage(0, remember = false); focusContent() }
@@ -509,12 +517,14 @@ class MainActivity : Activity() {
         addControl(body, "youtube_tcp", "YouTube через TCP") { confirmTvTcp(enable = app.tvTcp == "off") }
         addControl(body, "help_smarttube", "Проверить в SmartTube") { openVideo(true, feedback = true) }
         addControl(body, "video_yes", "Видео работает — сохранить стратегию") {
-            app.videoWorks(); controls["help_home"]?.requestFocus()
+            if (app.awaitingVideo) app.videoWorks()
+            controls["help_home"]?.requestFocus()
         }
         addControl(body, "video_no", "Проблема осталась") {
+            if (!app.awaitingVideo) return@addControl
             app.videoFailed()
             val next = controls["next_strategy"]?.takeIf { it.isEnabled && it.visibility == View.VISIBLE }
-            (next ?: controls["help_tests"])?.requestFocus()
+            (controls["tv_check"]?.takeIf { it.isShown } ?: next ?: controls["help_tests"])?.requestFocus()
         }
         addControl(body, "next_strategy", "Попробовать следующую стратегию") {
             app.nextStrategy?.let { confirmApply(it) }
@@ -775,7 +785,7 @@ class MainActivity : Activity() {
             body.addView(block, rowParams())
         }
         section("Первый запуск", "1. Установите Zapret Pocket в Magisk и перезагрузите приставку.\n2. Разрешите SV Pocket доступ суперпользователя.\n3. В меню «Подбор» выберите YouTube и запустите проверку.\n4. Когда появится результат, откройте YouTube с главной.")
-        section("Если YouTube не работает", "На главной нажмите «Исправить YouTube». Оставьте приложение открытым. Проверим интернет, модуль и воспроизведение. Если понадобится, перезапустим обход и попробуем сохранённые стратегии. Остановимся, когда видео пройдёт 20 секунд без пауз.\n\nЕсли проверочный ролик недоступен, откройте YouTube или SmartTube и проверьте видео вручную. Полный подбор запускается отдельно.")
+        section("Если YouTube не работает", "Если встроенный тест пройден, а видео не работает, откройте «Диагностика» → «Проверить YouTube TV». Включите обычный ролик и вернитесь с результатом.\n\nДля автоматической проверки на главной нажмите «Исправить YouTube». Оставьте приложение открытым. Проверим интернет, модуль и воспроизведение. Если понадобится, перезапустим обход и попробуем сохранённые стратегии. Остановимся, когда видео пройдёт 20 секунд без пауз.\n\nЕсли проверочный ролик недоступен, откройте YouTube или SmartTube и проверьте видео вручную. Полный подбор запускается отдельно.")
         section("Как проходит подбор", "Проверка сети может занять несколько часов. Её можно свернуть. Перезагрузка прервёт подбор, а готовые результаты сохранятся. Не запускайте одновременно другой модуль обхода или тестер Pocket.\n\nДля видеотеста оставьте приложение открытым. Для зачёта нужны две обложки и 20 секунд видео подряд на ${VideoRank.MIN_PASSES} разных стратегиях. Предпочтение получают варианты без подгрузок, затем учитывается время до устойчивого старта. После включения повторим проверку. Если успешных проверок меньше, сохранится прежний выбор.")
         section("Как читать результаты", "Оценка сети показывает успешные проверки HTTP и TLS. Это отдельный результат от воспроизведения видео. Кнопка OK открывает подробности стратегии, а стрелка вправо возвращает к началу списка. Если сменился провайдер, повторите подбор.")
         section("Модуль и обновления", "Приложение читает каталог установленного модуля Pocket. Команды проверены с версиями 71–74. Обновление доступно в настройках и устанавливается после подтверждения. Для завершения перезагрузите приставку. Автозапуском управляет Magisk.\n\nSV Pocket — независимое приложение для Android TV.")
@@ -846,7 +856,7 @@ class MainActivity : Activity() {
             val clickable = when (key) {
                 "home_primary" -> clientReadyNow || u.blocksChanges || s.active || app.video.locksControls
                 "home_smarttube", "help_smarttube", "help_youtube" -> clientReadyNow
-                "restart_youtube", "youtube_tcp" -> clientReadyNow && canControl
+                "restart_youtube", "youtube_tcp", "tv_check", "tv_options" -> clientReadyNow && canControl
                 else -> return@forEach
             }
             b.isClickable = clickable
@@ -904,8 +914,10 @@ class MainActivity : Activity() {
                 else -> {
                     val detail = when {
                         m.service == "stopped" -> "Включите обход для просмотра видео"
-                        repair != null && passed != null -> "Видео проверено  ·  Обложки 2/2"
-                        app.selectedConfirmed -> "Видео подтверждено  ·  ${formatTime(app.confirmedAt / 1000)}"
+                        app.tvFailedHere -> if (app.smartConfirmed) "YouTube · сбой    SmartTube · работает" else "YouTube · вы отметили сбой"
+                        app.selectedConfirmed -> "YouTube подтверждён  ·  ${formatTime(app.confirmedAt / 1000)}"
+                        app.smartConfirmed -> "Подтверждён только SmartTube"
+                        repair != null && passed != null -> "Видео проверено во встроенном плеере"
                         passed != null && run?.currentFor(app.video.bootStamp,videoNetwork()) != true -> "Видео и обложки · прошлый тест"
                         passed != null -> "Видеотест 20 с  ·  Обложки 2/2"
                         vr?.needsFreshVideo == true -> "Для проверки обложек запустите видеотест"
@@ -957,10 +969,10 @@ class MainActivity : Activity() {
                 kind = when {
                     working -> PocketIcon.PULSE
                     completed || app.help.phase == "done" -> PocketIcon.CHECK
-                    exhausted || interrupted || app.help.offline -> PocketIcon.INFO
+                    exhausted || interrupted || app.help.offline || app.help.phase=="tv-failed" -> PocketIcon.INFO
                     else -> PocketIcon.PULSE
                 }
-                accent = if (working) PocketColors.blue else if (exhausted || interrupted || app.help.offline) PocketColors.gold else mint
+                accent = if (working) PocketColors.blue else if (exhausted || interrupted || app.help.offline || app.help.phase=="tv-failed") PocketColors.gold else mint
             }
             info?.text = when {
                 repair?.phase == "recover" -> "Проверьте доступ Magisk"
@@ -969,7 +981,7 @@ class MainActivity : Activity() {
                 repair?.phase == "commit" -> "Подтверждаем результат"
                 repair?.observeOnly == true -> "Проверяем текущую стратегию"
                 repair != null -> if (repair.original == current && repair.wasOn) "Перезапускаем обход" else "Проверяем стратегию"
-                awaiting -> "Удалось посмотреть видео?"
+                awaiting -> if (app.checkingSmart) "Видео работает в SmartTube?" else "Видео работает в YouTube?"
                 else -> app.help.title
             }
             subtitle?.text = when {
@@ -987,6 +999,10 @@ class MainActivity : Activity() {
             controls["smart_repair"]?.text = if (app.help.offline || interrupted) "Повторить восстановление" else "Исправить YouTube"
             controls["diagnose"]?.text = "Проверить только подключение и обход"
             controls["help_repair"]?.text = if (m.service == "running") "Перезапустить обход" else "Включить обход"
+            val trialReady=app.tvAvailable && !working && !app.pendingTv && !awaiting
+            visible("tv_check",trialReady)
+            visible("tv_options",trialReady && app.tvChoices.isNotEmpty() && app.tvChoiceValid() && app.tvFailedHere)
+            visible("tv_report",!working && !app.pendingTv && !awaiting && app.tvReport.isNotBlank())
             visible("repair_stop",working)
             visible("smart_repair", !working && !app.video.locksControls && !s.active && !u.blocksChanges &&
                 !awaiting && !exhausted && !completed && app.help.phase != "done")
@@ -1118,6 +1134,15 @@ class MainActivity : Activity() {
         }
         // The Stop control disappears while the strategy is being committed or restored.
         // Transfer focus exactly once, unless the viewer moved to the menu.
+        if (page==5 && followTv && idle && !app.pendingTv) {
+            followTv=false
+            val action=when {
+                app.help.phase=="done" -> "help_home"
+                controls["tv_options"]?.isShown==true -> "tv_options"
+                else -> "tv_report"
+            }
+            if (controls[action]?.takeIf { it.isShown && it.isEnabled }?.requestFocus()==true) return
+        }
         if (page == 5 && followRepair && !app.checkingRepair && vr?.repair != true) {
             val key = when (app.help.phase) {
                 "restored" -> "help_youtube"
@@ -1349,34 +1374,33 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Ошибка").setMessage(app.error)
             .setPositiveButton("Закрыть", null).setNegativeButton("Скопировать журнал") { _, _ -> copyLog() }.show()
     }
-    private fun copyLog() {
+    private fun copyLog(full: String = app.diagnosticText()) {
         try {
-            val full = app.diagnosticText()
             val text = if (full.length > 160000) full.take(2000) + "\n[Средняя часть журнала сокращена]\n" + full.takeLast(158000) else full
             (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("SV Pocket log", text))
             Toast.makeText(this, "Журнал скопирован в буфер обмена", Toast.LENGTH_LONG).show()
         } catch (e: Exception) { Toast.makeText(this, "Копирование не удалось: ${e.message}", Toast.LENGTH_LONG).show() }
     }
     private var preparingLog = false
-    private fun shareLog() {
+    private fun shareLog(shortReport: String? = null) {
         if (preparingLog) return
         val targets = try { DiagnosticShare.targets(this) } catch (_: RuntimeException) { emptyList() }
-        DiagnosticShare.choose(this, targets, ::copyLog, ::sendLog)
+        DiagnosticShare.choose(this, targets, { copyLog(shortReport ?: app.diagnosticText()) }, { sendLog(it, shortReport) })
     }
-    private fun sendLog(target: DiagnosticShare.Target) {
+    private fun sendLog(target: DiagnosticShare.Target, shortReport: String?) {
         if (preparingLog) return
         preparingLog = true
-        val report = app.diagnosticText()
+        val report = shortReport ?: app.diagnosticText()
         val context = applicationContext
         Thread({
             val intent = try { DiagnosticShare.attachment(context, target, report) } catch (_: Exception) { null }
             runOnUiThread {
                 preparingLog = false
-                if (resumed && !isFinishing && !isDestroyed && page == 3) {
+                if (resumed && !isFinishing && !isDestroyed && page == (if (shortReport==null) 3 else 5)) {
                     try {
                         if (intent != null) startActivity(intent) else throw java.io.IOException()
                     } catch (_: Exception) {
-                        DiagnosticShare.choose(this, emptyList(), ::copyLog, ::sendLog,
+                        DiagnosticShare.choose(this, emptyList(), { copyLog(report) }, { sendLog(it, shortReport) },
                             if (intent == null) "Не удалось подготовить файл журнала." else "Приложение для отправки недоступно.")
                     }
                 }
@@ -1426,7 +1450,54 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun confirmTvCheck(target: String) {
+        val prior=app.module
+        val replace=target!=prior.selected
+        if (!clientReady || !app.tvAvailable || !app.changesAllowed || !hasYoutubeTvLauncher()) return
+        val intro=if (replace)
+            "Модуль включит $target для всей приставки. Интернет может ненадолго прерваться. Выбор сохранится до ручной смены. В диагностике можно вернуть ${app.previousStrategy ?: prior.selected}."
+        else "Оставим стратегию $target. Перезапустим только YouTube, без очистки данных."
+        AlertDialog.Builder(this).setTitle("Проверить YouTube TV?")
+            .setMessage("$intro\n\nВключите обычный ролик. Через 20–30 секунд или при ошибке вернитесь в SV Pocket и выберите результат.\n\nС вашего согласия SV Pocket проверит сообщения YouTube за эту попытку. В отчёте останутся только типы ошибок и счётчики. Отправка вручную.")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton(if (replace) "Включить и проверить" else "Открыть YouTube TV") { _,_ ->
+                if (clientReady && prior==app.module && app.changesAllowed && !app.pendingTv) {
+                    app.launchTvCheck(target) { openVideo(false, tvOnly=true, trial=true) }
+                }
+            }.show()
+    }
+
+    private fun otherTvOptions() {
+        val choices=app.tvChoices
+        if (!app.tvChoiceValid() || choices.isEmpty()) return
+        AlertDialog.Builder(this).setTitle("Другие правила подключения YouTube")
+            .setItems(choices.toTypedArray()) { _,i ->
+                if (app.tvChoiceValid() && choices[i] in app.tvChoices) confirmTvCheck(choices[i])
+            }.setNegativeButton("Закрыть",null).show()
+    }
+
+    private var followTv=false
+    private var tvPromptOpen=false
+    private fun askTvTrial() {
+        if (tvPromptOpen || !resumed || !hasWindowFocus() || isFinishing || isDestroyed ||
+            app.busy.isNotEmpty() || !app.changesAllowed) return
+        val trial=app.trial() ?: return
+        if (page!=5) showPage(5)
+        tvPromptOpen=true
+        val options=TvOutcome.entries
+        val dialog=AlertDialog.Builder(this).setTitle("Как прошла проверка YouTube TV?")
+            .setItems(options.map { it.label }.toTypedArray()) { _, i ->
+                followTv=true
+                app.closeTrial(trial,options[i])
+            }
+            .setNegativeButton("Не проверял") { _,_ -> app.closeTrial(trial,null) }
+            .setOnCancelListener { app.closeTrial(trial,null) }
+            .setOnDismissListener { tvPromptOpen=false }.create()
+        dialog.show()
+    }
+
     private fun askAboutClient() {
+        if (app.pendingTv) { askTvTrial(); return }
         val expected = checkingClient ?: return
         if (!clientLeft || !resumed || isFinishing || isDestroyed || !hasWindowFocus() || app.busy.isNotEmpty()) return
         checkingClient=null
@@ -1436,17 +1507,17 @@ class MainActivity : Activity() {
         app.checkOffered()
         AlertDialog.Builder(this).setTitle("Как работает YouTube на ${expected.first}?")
             .setMessage("Обложки появились и обычный ролик воспроизводится без ошибок?")
-            .setPositiveButton("Да, сохранить") { _,_ -> if (valid()) app.videoWorks() }
+            .setPositiveButton("Да, сохранить") { _,_ -> if (valid()) app.videoWorks(false) }
             .setNeutralButton("Позже",null)
             .setNegativeButton("Нет") { _,_ ->
                 if (valid()) {
-                    app.videoFailed()
+                    app.videoFailed(false)
                     val prior = app.previousStrategy
                     val offerTcp = checkingTvPackage && tvTcpAvailable && app.tvTcp == "off"
                     if (prior != null) {
                         val hint = if (offerTcp) " Можно сначала попробовать TCP на текущей стратегии." else ""
                         val dialog = AlertDialog.Builder(this).setTitle("Вернуть $prior?")
-                            .setMessage("Стратегию ${expected.first} убрали из успешных результатов.$hint")
+                            .setMessage("Стратегию ${expected.first} отметили как нерабочую в YouTube.$hint")
                             .setNegativeButton("Закрыть",null)
                             .setPositiveButton("Вернуть $prior") { _,_ ->
                                 if (valid() && app.previousStrategy == prior) app.control("apply",prior)
@@ -1465,7 +1536,7 @@ class MainActivity : Activity() {
                 }
             }.show()
     }
-    private fun openVideo(smart: Boolean, feedback: Boolean = false, clientFeedback: Boolean = false, tvOnly: Boolean = false) {
+    private fun openVideo(smart: Boolean, feedback: Boolean = false, clientFeedback: Boolean = false, tvOnly: Boolean = false, trial: Boolean = false) {
         if (!resumed || isFinishing || isDestroyed || !clientReady) return
         val names = if (smart) listOf(
             "org.smarttube.stable",
@@ -1484,7 +1555,10 @@ class MainActivity : Activity() {
                 try {
                     val intent = (if (tv) pm.getLeanbackLaunchIntentForPackage(pkg)
                         else pm.getLaunchIntentForPackage(pkg)) ?: continue
+                    val started=System.currentTimeMillis()
+                    val elapsed=android.os.SystemClock.elapsedRealtime()
                     startActivity(intent)
+                    if (trial && pkg==youtubeTvPackage) app.tvLaunched(started,elapsed)
                 } catch (_: RuntimeException) {
                     // A missing/disabled TV activity must not suppress the normal launcher or beta.
                     blocked = true
@@ -1495,7 +1569,7 @@ class MainActivity : Activity() {
                     checkingTvPackage = pkg == youtubeTvPackage
                     clientLeft = false
                 }
-                if (feedback) app.videoOpened()
+                if (feedback) app.videoOpened(smart)
                 return true
             }
             return false

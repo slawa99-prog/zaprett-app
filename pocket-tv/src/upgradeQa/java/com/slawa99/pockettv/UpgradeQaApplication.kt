@@ -104,6 +104,15 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     override fun launch(profile:String)=error("use explicit session")
     override fun ensureAutomaticFastStart()=FastStartResult.ALREADY_ON
     override fun closeYoutubeTv() { trace("close-youtube") }
+    override fun tvEvidence(start: Long): String {
+        check(tv.exists() && start>0)
+        trace("evidence")
+        return "@@TV_LOG read\n@@TV_SIGNAL TIMEOUT 2\n@@PROFILE 1 2alt4\n@@PROFILE 1 BASE\n@@PROFILE 2 B-slow\n@@PROFILE_END ok"
+    }
+    override fun applyForTv(name:String,expected:ModuleInfo):String {
+        check(inspect()==expected && name=="B-slow")
+        return command("apply",name)
+    }
     override fun command(command:String,argument:String): String {
         if (command=="tv-tcp-on" || command=="tv-tcp-off") {
             check(tv.exists() && selected.readText()==argument && live.readText()==argument)

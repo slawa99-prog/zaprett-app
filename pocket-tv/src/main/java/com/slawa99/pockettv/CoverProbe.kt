@@ -33,15 +33,20 @@ internal object CoverProbe {
         } finally { c.disconnect() }
     }
 
-    // If the other video was withdrawn, use another rendition of the
-    // currently playing clip. A failed transfer must never become a pass.
+    // A thumbnail rendition can disappear while the clip is still playable.
+    // Retry only an explicit 404/410 and never count the same image twice.
     internal fun checkPair(clip: Int, get: (String) -> String?): String? {
         val primary = ids[clip]
+        var usedPrimaryHq = false
         for (i in 0..1) {
             val error = try {
-                val failure = get(ids[clip xor i] + "/mqdefault.jpg")
-                if (i == 1 && failure in listOf("HTTP 404", "HTTP 410")) get("$primary/hqdefault.jpg")
-                else failure
+                val id = ids[clip xor i]
+                val failure = get("$id/mqdefault.jpg")
+                if (failure == "HTTP 404" || failure == "HTTP 410") {
+                    val alternate = if (usedPrimaryHq) id else primary
+                    usedPrimaryHq = true
+                    get("$alternate/hqdefault.jpg")
+                } else failure
             } catch (_: SocketTimeoutException) { "тайм-аут" }
             catch (e: Exception) { e.javaClass.simpleName }
             if (error != null) return "Обложка ${i+1}/2 · $error"

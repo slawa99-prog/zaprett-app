@@ -7,7 +7,8 @@ internal enum class TvOutcome(val label: String) {
     SOUND_ONLY("Звук есть, картинки нет"),
     COVERS("Нет обложек"),
     OK("Обычный ролик работает"),
-    SHORT("Shorts работает")
+    SHORT("Shorts работает"),
+    PROFILE("С аккаунтом работает, без входа — нет")
 }
 
 internal data class TvTrial(val name: String, val catalog: String, val mode: String,
@@ -18,10 +19,13 @@ internal data class TvTrial(val name: String, val catalog: String, val mode: Str
         started-other.started in 1L..900_000L && elapsed-other.elapsed in 1L..900_000L &&
         kotlin.math.abs((started-other.started)-(elapsed-other.elapsed))<3_000L
 
-    fun current(m: ModuleInfo, active: Long, stamp: Long, now: Long, uptime: Long, installed: String) =
+    fun sameSetup(m: ModuleInfo, active: Long, stamp: Long, installed: String) =
         name == m.selected && catalog.isNotBlank() && catalog == m.catalogId &&
             m.service == "running" && name in m.strategyNames && mode == m.tvTcp &&
-            network != 0L && network == active && boot == stamp && version == installed &&
+            network != 0L && network == active && boot == stamp && version == installed
+
+    fun current(m: ModuleInfo, active: Long, stamp: Long, now: Long, uptime: Long, installed: String) =
+        sameSetup(m,active,stamp,installed) &&
             now-started in 0L..300_000L && uptime-elapsed in 0L..300_000L &&
             kotlin.math.abs((now-started)-(uptime-elapsed)) < 3000L
 }
@@ -78,10 +82,11 @@ internal data class TvEvidence(val log: String, val rule: String, val udp: Strin
         signals.keys.all { it in notes || it in reference.signals }
 
     fun allowAlternatives(outcome: TvOutcome, reference: TvEvidence?=null): Boolean {
-        if (outcome==TvOutcome.SHORT) return false
+        if (outcome==TvOutcome.SHORT || outcome==TvOutcome.PROFILE) return false
         if (outcome==TvOutcome.OK || outcome==TvOutcome.SOUND_ONLY) return false
         if (signals.keys.any { it in setOf("DRM","HTTP403","HTTP429","HTTP5XX") }) return false
-        return noNewErrors(reference) || signals.keys.any { it in connection } || ("DECODE" !in signals && "AUDIO_OUT" !in signals)
+        if (reference != null && noNewErrors(reference)) return false
+        return signals.keys.any { it in connection } || outcome==TvOutcome.COVERS
     }
 
     private fun repeatedIssue(local: String) = codecTags.firstOrNull { tag ->
@@ -94,11 +99,12 @@ internal data class TvEvidence(val log: String, val rule: String, val udp: Strin
     fun advice(outcome: TvOutcome, local: String="", reference: TvEvidence?=null): String {
         val issue=repeatedIssue(local)
         return when {
+            outcome==TvOutcome.PROFILE -> "Откройте YouTube с аккаунтом или попробуйте SmartTube. Стратегия и режим подключения сохранены."
             outcome==TvOutcome.SHORT -> "Нажмите «Проверить YouTube TV» ещё раз и откройте обычный ролик. Сравнение будет в одном отчёте."
             outcome==TvOutcome.OK -> "Вы подтвердили воспроизведение в приложении YouTube."
             "HTTP429" in signals -> "Запросы ограничены (HTTP 429). Прервите повторные попытки и проверьте позже."
             noNewErrors(reference) && outcome==TvOutcome.ERROR ->
-                "По сравнению с Shorts новых кодов ошибки нет. Проверьте этот ролик в другом профиле YouTube или в другой сети."
+                "По сравнению с Shorts новых кодов ошибки нет. Сравните этот ролик с аккаунтом и в гостевом режиме."
             "HTTP403" in signals -> "Есть отказ сервера (HTTP 403). Проверьте этот ролик в другой сети."
             "HTTP5XX" in signals -> "Есть ошибка сервера. Попробуйте позже или через другую сеть."
             "DNS" in signals -> "YouTube сообщил об ошибке DNS. Сравните с другой сетью."
@@ -115,9 +121,9 @@ internal data class TvEvidence(val log: String, val rule: String, val udp: Strin
             "STREAM" in signals -> "Плеер не распознал поток. Проверьте другой ролик."
             rule=="incomplete" -> "Режим TCP включён, но модуль не подтвердил правила. Проверьте обход."
             signals.keys.any { it in connection } -> "В журнале есть сетевые ошибки. Сравните этот ролик на другом подключении."
-            log=="unavailable" -> "Коды YouTube недоступны на этой прошивке. Сравните с другой сетью."
-            signals.keys.any { it in notes && it !in opened } -> "Есть сообщения MediaCodec без явной ошибки декодера. Сравните тот же ролик на другом подключении."
-            else -> "YouTube не записал распознанную причину. Проверьте этот же ролик на другом подключении."
+            log=="unavailable" -> "Журнал недоступен. Сравните один ролик с аккаунтом и без входа."
+            signals.keys.any { it in notes && it !in opened } -> "Нет явной ошибки декодера. Сравните один ролик с аккаунтом и без входа."
+            else -> "Причина пока неясна. Сравните один ролик с аккаунтом и без входа."
         }
     }
 

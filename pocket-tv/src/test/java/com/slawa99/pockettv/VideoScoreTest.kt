@@ -46,12 +46,15 @@ class VideoScoreTest {
         val marks=listOf(VideoMark("A","no_service"),VideoMark("B","timeout",detail="0 с видео"),VideoMark("C","pass",1613))
         val v=VideoRun("id","cat","A",true,marks.map { it.name } + listOf("D","E"),12L,rows=marks,phase="done",winner="C")
         val report=v.diagnosticText()
-        assertTrue(report.contains("3/5 · воспроизвели видео: 1"))
+        assertTrue(report.contains("3/5 · встроенный тест прошли 1"))
         assertTrue(report.contains("1. A — Сервис не запустился"))
         assertTrue(report.contains("2. B — Видео не начало"))
         assertTrue(report.contains("0 с видео"))
-        assertTrue(report.contains("3. C — 20 с без остановок; время до старта видео: 1613 мс"))
+        assertTrue(report.contains("3. C — 20 с без остановок · старт видео за 1613 мс"))
         assertFalse(report.contains("4. D"))
+        val missing = v.copy(rows=marks + VideoMark("D","no_cover")).diagnosticText()
+        assertTrue(missing.contains("4/5 · встроенный тест прошли 1"))
+        assertTrue(missing.contains("4. D — Видео запустилось, но обложки не загрузились"))
     }
     @Test fun zeroScoreStillGetsAnAttemptButSkippedAndForeignCatalogDoNot() {
         val s=TestSnapshot("a","completed",3,catalogId="c",results=listOf(
@@ -62,6 +65,23 @@ class VideoScoreTest {
         for(bad in listOf(s.copy(profile="all"),s.copy(status="cancelled"),s.copy(catalogId="old"),s.copy(restore="failed")))
             assertTrue(VideoRank.candidates(bad,m).isEmpty())
     }
+    @Test fun damagedRatingsNeverSilentlyBecomeSmallerAutomaticQueues() {
+        val a = ProbeResult("a","OK",1,1,1,1,1,1)
+        val b = a.copy(name="b")
+        val m = ModuleInfo(strategies=listOf("a","b"), selected="b", catalogId="c")
+        val s = TestSnapshot("x","completed",2,catalogId="c",results=listOf(a,b))
+        assertEquals(listOf("a","b"), VideoRank.candidates(s,m))
+        assertTrue(VideoRank.candidates(s.copy(archiveOnly=true),m).isEmpty())
+        assertEquals(listOf("a","b"), VideoRank.manualCandidates(s.copy(archiveOnly=true),m))
+        for (invalid in listOf(a, b.copy(name="foreign"), b.copy(status="broken"),
+            b.copy(httpOk=2), b.copy(tls12Total=-1), b.copy(tls13Total=Int.MAX_VALUE))) {
+            val bad = s.copy(results=listOf(a,invalid))
+            assertFalse(VideoRank.hasCandidates(bad,m))
+            assertTrue(VideoRank.candidates(bad,m).isEmpty())
+            assertEquals(listOf("b","a"), VideoRank.manualCandidates(bad,m))
+        }
+    }
+
     @Test fun interruptedRatingIsAvailableOnlyForManualLaunchAndSurvivesSessionRemoval() {
         val names = (1..300).map { "strategy-$it" }
         val m = ModuleInfo(strategies=names, selected=names[3], catalogId="v74")
@@ -143,6 +163,23 @@ class VideoScoreTest {
         assertEquals(3,m.resets)
     }
 
+    @Test fun repeatedShortFreezesWhileStillPlayingRequireANewFullWindow() {
+        val meter = VideoMeter(0)
+        for (i in 0..10) assertNull(meter.sample(i*1000L,1,i.toDouble()))
+        // No individual freeze reaches the gap threshold. Three seconds
+        // of playback have gone missing even though the state never changed.
+        for (i in 1..6) assertNull(meter.sample((10+i)*1000L,1,10.0 + i/2))
+        assertEquals(1,meter.resets)
+        assertEquals(0,meter.seconds)
+        for (i in 1..19) assertNull(meter.sample((16+i)*1000L,1,13.0+i))
+        assertEquals("pass",meter.sample(36000L,1,33.0))
+        assertEquals(16000L,meter.stableMs)
+
+        val fast = VideoMeter(0)
+        for (i in 0..45) assertNull(fast.sample(i*500L,1,i*0.9))
+        assertTrue(fast.resets > 0)
+    }
+
     @Test fun deadlinesRemainBoundedEvenIfPlayerOscillatesOrDeliversLateProgress() {
         val frozen=VideoMeter(0)
         frozen.sample(0,1,0.0)
@@ -183,6 +220,24 @@ class VideoScoreTest {
         assertFalse(partial.needsFreshVideo)
     }
 
+    @Test fun restartNeverGoesBackToAClipThatFailedTheEntireFirstGroup() {
+        val names = (1..5).map { "s$it" }
+        val run = VideoRun("r","cat","s4",true,names,1234)
+        val first = names.fold(run) { v,name -> v.withResult(VideoMark(name,"player_error")) }
+        assertEquals(1,first.clip)
+        assertTrue(first.rows.isEmpty())
+        for (base in listOf(run, first, first.copy(firstClipError="код 150"))) {
+            val passed = names.fold(base) { v,name -> v.withResult(VideoMark(name,"pass",1200)) }
+            val saved = passed.copy(phase="commit", owned=names.first(), token="old")
+            val check = saved.recheckAfterCommit()
+            assertEquals("recheck",check.phase)
+            assertEquals(1,check.confirmClip)
+            assertEquals("",check.token)
+            assertEquals(5,check.passCount)
+            assertEquals(saved.owned,check.owned)
+        }
+    }
+
     @Test fun failedCoversAndRestartsNeverWinAndCleanPlaybackBeatsAnEarlyStall() {
         val bad = listOf("no_cover","rejected","post_failed").map { VideoMark(it,it,1200) }
         val clean = VideoMark("2alt4","pass",8254)
@@ -206,6 +261,21 @@ class VideoScoreTest {
         assertNull(CoverProbe.checkPair(0) { log+=it; if(log.size==2) "HTTP 404" else null })
         assertEquals(3,log.size)
         assertEquals(3,log.distinct().size)
+    }
+
+    @Test fun removedThumbnailSizeCanFallBackButTwoDifferentImagesMustLoad() {
+        for (clip in 0..1) {
+            val attempted = mutableListOf<String>()
+            assertNull(CoverProbe.checkPair(clip) {
+                attempted += it
+                if (it.endsWith("mqdefault.jpg")) "HTTP 410" else null
+            })
+            assertEquals(4,attempted.distinct().size)
+            assertNotNull(CoverProbe.checkPair(clip) { "HTTP 404" })
+            var calls = 0
+            assertNotNull(CoverProbe.checkPair(clip) { if (++calls == 1) "HTTP 500" else null })
+            assertEquals(1,calls)
+        }
     }
 
     @Test fun moduleTimingDiagnosticsAreOptionalAndCannotReplaceTheActualReply() {

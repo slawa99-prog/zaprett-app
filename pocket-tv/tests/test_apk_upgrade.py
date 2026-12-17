@@ -44,7 +44,7 @@ def note(msg):
 def old_install():
     adb('uninstall', PKG, check=False)
     assert 'Success' in adb('install', PREVIOUS)
-    assert 'versionCode=28 ' in shell('dumpsys', 'package', PKG)
+    assert 'versionCode=29 ' in shell('dumpsys', 'package', PKG)
     shell('am', 'start', '-W', '-n', PKG+'/.MainActivity')
     shell('input', 'keyevent', 'KEYCODE_HOME')
     shell('am', 'kill', PKG)  # force-stop would intentionally suppress background work.
@@ -65,7 +65,7 @@ def replaced(apk):
     before = prefs()
     known = starts()
     assert 'Success' in adb('install', '-r', apk)
-    assert 'versionCode=29 ' in shell('dumpsys', 'package', PKG)
+    assert 'versionCode=30 ' in shell('dumpsys', 'package', PKG)
     for _ in range(10):
         time.sleep(1)
         assert not shell('pidof', PKG, PKG+':videoprobe', check=False).strip(), 'Unexpected SV Pocket process'
@@ -83,10 +83,10 @@ def replaced(apk):
 REPORT.write_text('')
 old_install()
 replaced(CURRENT)
-note('Shipped 1.4.4 → 1.4.5 replacement. No receiver, job service, boot permission, process start or foreground launch. Data retained.')
+note('Shipped 1.4.5 → 1.5.0 replacement. No receiver, job service, boot permission, process start or foreground launch. Data retained.')
 old_install()
 replaced(QA)
-note('QA 1.4.4 → 1.4.5 replacement. No process or module queries while closed. Fast start remained off and 2alt4 unchanged.')
+note('QA 1.4.5 → 1.5.0 replacement. No process or module queries while closed. Fast start remained off and 2alt4 unchanged.')
 shell('am', 'start', '-W', '-n', PKG+'/.MainActivity')
 deadline = time.monotonic() + 30
 while time.monotonic() < deadline:

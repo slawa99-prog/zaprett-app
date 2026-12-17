@@ -12,6 +12,22 @@ class TvPlaybackTest {
     })
     private val wire=names.mapIndexed { i,name -> "@@PROFILE "+listOf(1,1,1,2,2,3,4,5,6,7,8)[i]+" "+name }
         .joinToString("\n")+"\n@@PROFILE_END ok"
+    @Test fun profileFeedbackIsLocalAndNeverSwitchesStrategies() {
+        assertTrue(v.sameSetup(m,42,7,"8.08.300"))
+        for (different in listOf(v.copy(name="alt1"),v.copy(mode="off"),v.copy(catalog=""),v.copy(boot=8),
+            v.copy(version="other"),v.copy(network=0),v.copy(network=88))) {
+            assertFalse(different.sameSetup(m,42,7,"8.08.300"))
+        }
+        assertFalse(v.sameSetup(m.copy(service="stopped"),42,7,"8.08.300"))
+        assertFalse(v.current(m,42,7,v.started+300001,v.elapsed+300001,"8.08.300"))
+        val e=TvEvidence.parse(wire+"\n@@TV_LOG read\n@@TV_SIGNAL TIMEOUT 5",m)
+        assertFalse(e.allowAlternatives(TvOutcome.PROFILE))
+        assertTrue(e.advice(TvOutcome.PROFILE).contains("аккаунтом"))
+        assertTrue(e.allowAlternatives(TvOutcome.ERROR))
+        assertFalse(e.allowAlternatives(TvOutcome.ERROR,e))
+        assertFalse(TvEvidence.parse("",m).allowAlternatives(TvOutcome.ERROR))
+    }
+
     @Test fun differentProfilesOnly() {
         val e=TvEvidence.parse(wire,m)
         assertEquals(5,e.alternatives(m,s,emptySet(),emptySet()).size)
@@ -41,7 +57,7 @@ class TvPlaybackTest {
     }
     @Test fun warningsAloneAreNeitherDecoderFailuresNorNetworkErrors() {
         val e=TvEvidence.parse(wire+"\n@@TV_LOG read\n@@TV_SIGNAL MC_SURFACE 40\n@@TV_SIGNAL MC_RETRY 3",m)
-        assertTrue(e.allowAlternatives(TvOutcome.ERROR))
+        assertFalse(e.allowAlternatives(TvOutcome.ERROR))
         assertFalse(e.allowAlternatives(TvOutcome.OK))
         val r=e.report(v,TvOutcome.ERROR,"AVC=OK_HW  VP9=OK_SW  AV1=NO_DECODER")
         assertTrue(r.contains("MC_SURFACE=40") && r.contains("AV1=NO_DECODER"))

@@ -25,27 +25,34 @@ internal sealed interface VideoDecision {
 internal object VideoRank {
     const val GROUP = 5
     const val MIN_PASSES = 5
-    private fun eligible(r: ProbeResult, m: ModuleInfo) =
-        r.status == "OK" && r.total > 0 && r.name in m.strategyNames && PocketProtocol.safeName(r.name)
+    private fun eligible(r: ProbeResult) = r.status == "OK" && r.total > 0
     fun hasCandidates(s: TestSnapshot, m: ModuleInfo) =
-        s.completeForVideo && s.matches(m) && s.results.any { eligible(it, m) }
+        !s.archiveOnly && s.completeForVideo && reusable(s, m)
     fun candidates(s: TestSnapshot, m: ModuleInfo): List<String> =
-        if (!s.completeForVideo || !s.matches(m)) emptyList()
-        else s.ranked.asSequence().filter { eligible(it, m) }.map { it.name }.distinct().toList()
-    // Reuse a complete YouTube rating after an interruption only on an
-    // explicit request. This never satisfies the automatic launch condition.
-    fun reusable(s: TestSnapshot, m: ModuleInfo): Boolean =
-        s.id.isNotBlank() && s.status in setOf("completed", "interrupted") &&
-            s.profile == "youtube" && !s.cancelRequested && s.restore != "failed" &&
-            s.total > 0 && s.completed == s.total && s.matches(m) &&
-            s.results.all { it.name in m.strategyNames && PocketProtocol.safeName(it.name) &&
-                it.status in setOf("OK", "SKIP") && it.httpOk in 0..it.httpTotal &&
-                it.tls12Ok in 0..it.tls12Total && it.tls13Ok in 0..it.tls13Total } &&
-            s.results.distinctBy { it.name }.size == s.total && s.results.any { eligible(it, m) }
+        if (hasCandidates(s, m)) s.ranked.filter(::eligible).map { it.name } else emptyList()
+
+    // A cached rating must satisfy the same checks as a live one. Never rank
+    // a subset of a damaged receipt. Manual launch can use the live catalog.
+    fun reusable(s: TestSnapshot, m: ModuleInfo): Boolean {
+        if (s.id.isBlank() || (s.status != "completed" && s.status != "interrupted") ||
+            s.profile != "youtube" || s.cancelRequested || s.restore == "failed" ||
+            s.total <= 0 || s.completed != s.total || !s.matches(m)) return false
+        val seen = HashSet<String>(s.total)
+        var found = false
+        for (r in s.results) {
+            if (r.name !in m.strategyNames || !PocketProtocol.safeName(r.name) || !seen.add(r.name) ||
+                (r.status != "OK" && r.status != "SKIP") ||
+                r.httpTotal !in 0..100_000 || r.httpOk !in 0..r.httpTotal ||
+                r.tls12Total !in 0..100_000 || r.tls12Ok !in 0..r.tls12Total ||
+                r.tls13Total !in 0..100_000 || r.tls13Ok !in 0..r.tls13Total) return false
+            if (eligible(r)) found = true
+        }
+        return found
+    }
 
     fun manualCandidates(s: TestSnapshot, m: ModuleInfo): List<String> {
         if (s.active || m.catalogId.isBlank() || m.selected !in m.strategyNames) return emptyList()
-        if (reusable(s, m)) return s.ranked.filter { eligible(it, m) }.map { it.name }
+        if (reusable(s, m)) return s.ranked.filter(::eligible).map { it.name }
         // No trusted ranking. Test the selected strategy first, then the live catalog.
         return (listOf(m.selected) + m.strategies).filter { PocketProtocol.safeName(it) }.distinct()
     }
@@ -55,7 +62,7 @@ internal object VideoRank {
         if (s.active || m.catalogId.isBlank() || m.selected !in m.strategyNames ||
             !PocketProtocol.safeName(m.selected)) return emptyList()
         val known = listOf(m.selected, confirmed, previous) + winners(history).map { it.name }
-        val rated = if (reusable(s,m)) s.ranked.filter { it.ok > 0 && eligible(it,m) }.map { it.name } else emptyList()
+        val rated = if (reusable(s,m)) s.ranked.filter { it.ok > 0 && eligible(it) }.map { it.name } else emptyList()
         return (known + rated).asSequence().filter { it in m.strategyNames && PocketProtocol.safeName(it) }
             .distinct().take(5).toList()
     }
@@ -150,6 +157,11 @@ internal class VideoMeter(val began: Long) {
             } else if (delta > 0.001) {
                 if (motionAt < 0) startup = now - began
                 motionAt = now
+                // Some players keep reporting PLAYING during short freezes.
+                // Several small freezes or repeated seeks must not add up to
+                // a pass. Allow coarse timestamps and normal polling jitter.
+                if (windowAt >= 0 && kotlin.math.abs((now - windowAt) - (pos - windowPosition) * 1000.0) > GAP_MS)
+                    resetWindow("расхождение времени и позиции видео")
                 if (windowAt < 0) {
                     // A resumed clock establishes a new baseline. Never credit
                     // the buffered interval or add the two fragments together.

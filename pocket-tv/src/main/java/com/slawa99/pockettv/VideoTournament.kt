@@ -25,12 +25,17 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     // The full network snapshot remains reusable, but these marks cannot win.
     val needsFreshVideo get() = meterRevision < 3
 
+    // If the primary clip worked, test an independent clip after the restart.
+    // If it already failed a whole group or was blocked, stay on the backup.
+    fun recheckAfterCommit() = copy(phase="recheck", confirmClip=1, token="",
+        message="Проверяем видео и обложки после включения $owned…")
+
     fun withResult(mark: VideoMark): VideoRun {
         val updated = rows + mark
         // Only a whole first group with playback failures can trigger this retry.
         // Never mix successful measurements from two clips in the same ranking.
         if (!repair && clip == 0 && updated.size == VideoRank.GROUP &&
-            updated.all { it.status == "stall" || it.status == "timeout" }) {
+            updated.all { it.status == "stall" || it.status == "timeout" || it.status == "player_error" }) {
             return copy(phase="ready", token="", clip=1, rows=emptyList(),
                 message="Пять неудачных попыток. Проверим эту группу на резервном ролике.")
         }
@@ -38,7 +43,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
     }
 
     fun diagnosticText() = buildString {
-        append("$phase · проверено: ${rows.size}/${queue.size} · воспроизвели видео: $passCount")
+        append("$phase · проверено ${rows.size}/${queue.size} · встроенный тест прошли $passCount")
         if (needsFreshVideo) append(" · старый тест без проверки обложек")
         if (clip == 1) append(if (firstClipError.isEmpty()) " · резервный ролик после пяти неудачных попыток" else " · резервный ролик после отказа плеера")
         if (message.isNotBlank()) append(" · ").append(message)
@@ -47,7 +52,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
             rows.forEachIndexed { i, row ->
                 append("\n").append(i + 1).append(". ").append(row.name).append(" — ")
                 if (row.passed) {
-                    append("20 с без остановок; время до старта видео: ${row.startMs} мс")
+                    append("20 с без остановок · старт видео за ${row.startMs} мс")
                     if (!needsFreshVideo) append(" · обложки 2/2 · устойчивый старт ${row.stableMs} мс · пауз ${row.resets}")
                 }
                 else append(row.description())
@@ -301,8 +306,8 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                     stop("Сохранённые варианты не прошли проверку. Попробуйте полный подбор.", false)
                     return
                 }
-                val why = if (decision.passes == 0) "Ни одна проверенная стратегия не воспроизвела ролик."
-                    else "Проверены все кандидаты. Видео воспроизвели: ${decision.passes}; для автоматического выбора нужно ${VideoRank.MIN_PASSES}. Успешную стратегию можно выбрать вручную."
+                val why = if (decision.passes == 0) "Ни одна стратегия не прошла встроенный тест видео и обложек."
+                    else "Встроенный тест прошли ${decision.passes} из ${v.queue.size}. Для автовыбора нужно ${VideoRank.MIN_PASSES}. Можно выбрать стратегию вручную."
                 stop(why, false)
                 return
             }
@@ -320,9 +325,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                             outcome != "committed" -> handleFailure(outcome)
                             host == null -> stop("Проверка прервана после включения.",true)
                             else -> {
-                                val clip = if (v.firstClipError.isEmpty()) 1 - v.clip else v.clip
-                                store(run!!.copy(phase="recheck",confirmClip=clip,token="",
-                                    message="Проверяем видео и обложки после включения $winner…"))
+                                store(run!!.recheckAfterCommit())
                                 changed(false)
                             }
                         }
@@ -344,7 +347,8 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         }
         if (trial.observeOnly) { play(); return }
         change("try", trial, name) { outcome ->
-            if (stopping.isNotEmpty()) finishStop()
+            if (outcome == "changed") handleFailure(outcome)
+            else if (stopping.isNotEmpty()) finishStop()
             else if (outcome == "no_service") record(VideoMark(name,"no_service"))
             else if (outcome != "ready") handleFailure(outcome)
             else play()
@@ -381,7 +385,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 outcome != "committed" -> handleFailure(outcome)
                 else -> {
                     store(run!!.copy(phase="done",winner=winner,owned="",token="",confirmClip=-1,
-                        message="Видео и обложки проверены. Включена $winner."))
+                        message="Встроенный тест пройден. Включена $winner."))
                     changed(true)
                 }
             }
@@ -444,6 +448,9 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     }
     fun stop(reason: String, pause: Boolean) {
         if (!locksControls || run?.phase in setOf("restore","recover")) return
+        // Closing the screen while the module is switching cannot turn an
+        // explicit cancellation into a resumable pause.
+        if (stopping.isNotEmpty() && (!paused || pause)) return
         stopping=reason; paused=pause
         if (!pending) finishStop() else changed(false)
     }

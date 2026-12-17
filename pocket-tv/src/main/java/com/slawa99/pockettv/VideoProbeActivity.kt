@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.os.*
 import android.view.*
@@ -34,7 +36,18 @@ class VideoProbeActivity : Activity() {
     private var blocked = false
     private var blockedAt = 0L
     private val createdAt = SystemClock.elapsedRealtime()
-    private val loop = object : Runnable { override fun run() { pulse(); if (!finished) main.postDelayed(this,400) } }
+    private val loop = object : Runnable {
+        override fun run() {
+            if (finished || checkingCovers) return
+            try {
+                pulse()
+            } catch (_: Exception) {
+                // A failed asset read or WebView call provides no evidence about this strategy.
+                end("invalid", "Не удалось продолжить встроенный тест. Стратегия не оценена.")
+            }
+            if (!finished && !checkingCovers) main.postDelayed(this,400)
+        }
+    }
     private val ticket get() = intent.getStringExtra("token").orEmpty()
     private fun label(s: String, size: Float, color: Int = PocketColors.ink) = TextView(this).apply {
         text = s; textSize = size; setTextColor(color); includeFontPadding = false
@@ -42,10 +55,17 @@ class VideoProbeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState!=null || ticket.isBlank()) { end("pause","Экран плеера был закрыт."); return }
+        // On newer TVs Back can bypass Activity.onBackPressed and arrive as onPause.
+        // Preserve the difference between an explicit Stop and leaving via Home.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                stopFromRemote()
+            }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN
         fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-        val compact = resources.configuration.screenWidthDp < 850
+        val compact = resources.configuration.screenWidthDp < 850 || resources.configuration.screenHeightDp < 455
         val pad = dp(if (compact) 14 else 22)
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -59,26 +79,63 @@ class VideoProbeActivity : Activity() {
         val repair = intent.getBooleanExtra("repair",false)
         val observe = intent.getBooleanExtra("observeOnly",false)
         val leader = intent.getStringExtra("leader").orEmpty()
+        val reserve = !finalCheck && intent.getIntExtra("clip", 0) == 1
+        val target = VideoRank.MIN_PASSES
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.sv_pocket_wordmark)
             scaleType = ImageView.ScaleType.FIT_START
             contentDescription = getString(R.string.app_name)
         }
-        header.addView(logo, LinearLayout.LayoutParams(dp(140), dp(23)))
-        header.addView(label(if (finalCheck) "Проверка после включения" else if (repair) "Восстановление YouTube" else "Видеотест YouTube", if (compact) 16f else 18f).apply { setPadding(dp(18), 0, 0, 0) },
+        header.addView(logo, LinearLayout.LayoutParams(dp(if (compact) 116 else 140), dp(if (compact) 19 else 23)))
+        header.addView(label("Встроенный видеотест", if (compact) 16f else 19f).apply {
+            setPadding(dp(18), 0, dp(8), 0)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        },
             LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(label(if (finalCheck) "Видео и обложки" else (if (repair) "" else "Группа $group   ·   ") + "Стратегия $idx из $count", 14f, PocketColors.muted))
-        page.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) })
+        // The size of the candidate list isn't a playback target. Finish the group
+        // in which enough qualified strategies were found, then verify the winner.
+        val step = when {
+            finalCheck -> "Проверка после включения"
+            repair -> "Восстановление YouTube"
+            else -> "Группа $group   ·   Стратегия №$idx"
+        }
+        header.addView(label(step, if (compact) 13f else 14f, PocketColors.blue).apply {
+            setPadding(dp(13), dp(6), dp(13), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(26, 72, 207, 255))
+                cornerRadius = dp(18).toFloat()
+            }
+        })
+        page.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(if (compact) 10 else 14) })
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val playerColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val frame = FrameLayout(this).apply {
-            background = android.graphics.drawable.GradientDrawable().apply {
+            background = GradientDrawable().apply {
                 setColor(Color.BLACK)
                 cornerRadius = dp(14).toFloat()
             }
             clipToOutline = true
         }
-        row.addView(frame, LinearLayout.LayoutParams(0, -1, 1.9f))
+        playerColumn.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        val hint = when {
+            finalCheck -> "Ещё раз проверим видео и обе обложки. При сбое вернём прежнюю настройку."
+            observe -> "Проверяем видео и две обложки. Если всё работает, настройки останутся прежними."
+            repair -> "Как только видео и обе обложки пройдут проверку, остановимся на этой стратегии."
+            count < target -> "Для автовыбора нужны $target успешных проверок. Вы сможете выбрать стратегию вручную."
+            passes >= target -> "Нужные стратегии найдены. Завершим группу и ещё раз проверим лучшую."
+            else -> "После $target успешных проверок видео и обложек закончим группу и выберем лучшую стратегию."
+        }
+        playerColumn.addView(label(hint, if (compact) 13f else 15f, PocketColors.muted).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minLines = 2
+            compoundDrawablePadding = dp(10)
+            val icon = PocketIconDrawable(PocketIcon.INFO, PocketColors.blue)
+            icon.setBounds(0, 0, dp(21), dp(21))
+            setCompoundDrawablesRelative(icon, null, null, null)
+            setPadding(dp(4), dp(if (compact) 7 else 12), dp(4), 0)
+        }, LinearLayout.LayoutParams(-1, -2))
+        row.addView(playerColumn, LinearLayout.LayoutParams(0, -1, 1.9f))
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = PocketSurface(resources.displayMetrics.density, hero = true)
@@ -91,28 +148,34 @@ class VideoProbeActivity : Activity() {
             panel.addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(after) })
         }
         line(label(when {
-            finalCheck -> "Включённая стратегия"
+            finalCheck -> "Проверяем ещё раз"
             observe -> "Проверка без перезапуска"
             repair && idx == 1 -> "После запуска обхода"
             repair -> "Запасная стратегия"
             else -> "Текущая стратегия"
         }, 14f, PocketColors.muted), 4)
-        line(label(intent.getStringExtra("candidate").orEmpty(), if (compact) 20f else 25f).apply {
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        line(label(intent.getStringExtra("candidate").orEmpty(), if (compact) 21f else 27f).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
-        }, if (compact) 6 else 10)
-        playback = PlaybackDial(this)
-        panel.addView(playback,LinearLayout.LayoutParams(-1, dp(if (compact) 72 else 106)).apply { bottomMargin=dp(8) })
-        if (finalCheck) {
-            line(label("При сбое вернём прежнюю настройку", if (compact) 13f else 15f, PocketColors.mint), 8)
-        } else if (!repair) {
-            line(label(if (passes >= VideoRank.MIN_PASSES) "Прошли $passes  ·  Завершаем группу"
-                else "Прошли проверку  $passes из ${VideoRank.MIN_PASSES}", if (compact) 13f else 15f, PocketColors.mint), 7)
+        }, if (compact) 6 else 12)
+        playback = PlaybackDial(this).apply { contentDescription = "0 из 20 секунд" }
+        panel.addView(playback,LinearLayout.LayoutParams(-1, dp(if (compact) 70 else 108)).apply { bottomMargin=dp(5) })
+        status = label("Открываем видеоплеер…", if (compact) 13f else 15f).apply {
+            gravity = Gravity.CENTER
+            // A rebuffer or a blocked autoplay prompt must not move the Stop button.
+            minLines = 2
+        }
+        line(status, if (compact) 5 else 10)
+        if (!finalCheck && !repair) {
+            line(label(if (passes >= target) "Успешно  $passes  ·  Завершаем группу"
+                else "Успешно  $passes из $target", if (compact) 13f else 15f, PocketColors.mint).apply {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }, 7)
             val segments = LinearLayout(this)
-            repeat(VideoRank.MIN_PASSES) { index ->
+            repeat(target) { index ->
                 val segment = View(this).apply {
-                    background = android.graphics.drawable.GradientDrawable().apply {
+                    background = GradientDrawable().apply {
                         setColor(if (index < passes) PocketColors.mint else Color.rgb(59, 81, 109))
                         cornerRadius = dp(4).toFloat()
                     }
@@ -121,16 +184,16 @@ class VideoProbeActivity : Activity() {
                     if (index > 0) marginStart = dp(5)
                 })
             }
-            line(segments, 9)
+            line(segments, if (compact) 7 else 12)
             if (leader.isNotBlank()) line(label("Лидер  ·  $leader",14f,PocketColors.gold).apply {
                 maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
             },6)
         } else {
-            line(label("Проверяем 20 секунд без пауз",if (compact) 13f else 15f, PocketColors.mint),8)
+            line(label("20 с без пауз  ·  2 обложки", if (compact) 13f else 15f, PocketColors.mint).apply {
+                gravity = Gravity.CENTER
+            }, 14)
         }
-        if (!finalCheck && intent.getIntExtra("clip", 0) == 1) line(label("Резервный ролик", 13f, PocketColors.muted), 6)
-        status = label("Открываем видеоплеер…", if (compact) 13f else 15f)
-        line(status, if (compact) 8 else 12)
+        if (reserve) line(label("Резервный ролик", 13f, PocketColors.muted), 8)
         stop = PocketButton(this, PocketIcon.STOP).apply {
             text = if (repair) "Остановить" else "Остановить видеотест"
             textSize = if (compact) 14f else 15f
@@ -157,6 +220,7 @@ class VideoProbeActivity : Activity() {
             w.webViewClient=object: WebViewClient(){
                 override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest)=r.isForMainFrame || r.url.scheme!="https"
                 override fun onRenderProcessGone(v:WebView,d:RenderProcessGoneDetail):Boolean {
+                    if (view !== v) return true
                     view=null
                     (v.parent as? ViewGroup)?.removeView(v)
                     v.destroy()
@@ -201,7 +265,7 @@ class VideoProbeActivity : Activity() {
         polling=true
         w.evaluateJavascript("typeof svRead==='function'?svRead():[false,false,0,-1,0]") { value ->
             polling=false
-            if (finished) return@evaluateJavascript
+            if (finished || checkingCovers || view !== w) return@evaluateJavascript
             val a=try { JSONArray(value) } catch(e:Exception) {
                 val outcome = meter.deadline(clock)
                 if (outcome != null) end(outcome, "Не удалось получить позицию видео.", meter.startup)
@@ -220,8 +284,15 @@ class VideoProbeActivity : Activity() {
                 end("invalid","$reason Стратегия не оценена.");return@evaluateJavascript
             }
             if (wait) {
-                if(!blocked){blocked=true;blockedAt=clock;w.requestFocus();w.evaluateJavascript("document.getElementById('gesture').focus()",null)}
-                status.text="Автозапуск заблокирован. Нажмите OK в плеере."
+                if (!blocked) {
+                    blocked = true
+                    blockedAt = clock
+                    w.requestFocus()
+                    w.evaluateJavascript("document.getElementById('gesture').focus()",null)
+                }
+                val prompt = if (w.hasFocus()) "Нажмите OK в плеере,\nчтобы запустить ролик."
+                    else "В плеере выберите\n«Запустить ролик»."
+                if (status.text != prompt) status.text = prompt
                 return@evaluateJavascript
             }
             if (blocked){blocked=false;meter=VideoMeter(clock);stop.requestFocus()}
@@ -230,13 +301,14 @@ class VideoProbeActivity : Activity() {
             val ready = a.optBoolean(0)
             val done = meter.sample(now, state, a.optDouble(4, Double.NaN), a.optInt(5, 0))
             playback.seconds = meter.seconds
-            status.text = when {
-                meter.recovering -> "Ждём продолжения видео…\nЗатем отсчитаем 20 с заново."
-                meter.startup > 0 -> "Воспроизведение  ${meter.seconds} из 20 с"
+            val message = when {
+                meter.recovering -> "Ждём продолжения видео…\nНачнём отсчёт заново."
+                meter.startup > 0 -> "Воспроизведение  ·  ${meter.seconds} с подряд"
                 state == 3 -> "Буферизация перед стартом…"
                 ready -> "Ждём начала воспроизведения…"
                 else -> "Загружаем плеер YouTube…"
             }
+            if (status.text != message) status.text = message
             if (done != null) {
                 val detail = if (done == "pass" && meter.resets == 0) "" else meter.report(now, state, ready)
                 if (done == "pass") checkThumbnails(detail)
@@ -276,7 +348,9 @@ class VideoProbeActivity : Activity() {
 
     private fun end(code:String,reason:String,start:Long=0) {
         if(finished)return
-        finished=true;main.removeCallbacks(loop)
+        // This handler belongs only to the current player. Drop both the polling
+        // loop and the pending image timeout as soon as the result is decided.
+        finished=true;main.removeCallbacksAndMessages(null)
         android.util.Log.i("SVVideo","attempt=${intent.getIntExtra("index",0)} result=$code media=${meter.seconds}s startup=${start}ms $reason")
         val b=Bundle().apply{putBinder("player_process",life);putString("token",ticket);putString("code",code);putString("reason",reason);putLong("ms",start)
             if (code == "pass" && checkingCovers) {
@@ -287,9 +361,14 @@ class VideoProbeActivity : Activity() {
         intent.getParcelableExtra<ResultReceiver>("reply")?.send(RESULT_OK,b)
         setResult(RESULT_OK,Intent().putExtras(b));finish()
     }
+    private fun stopFromRemote() = end("stop","Видеотест остановлен с пульта.")
     @Deprecated("TV remote back")
-    override fun onBackPressed(){end("stop","Видеотест остановлен с пульта.")}
-    override fun onPause(){ if(!finished)end("pause","Видеотест приостановлен при выходе из приложения."); view?.onPause();super.onPause() }
+    override fun onBackPressed() = stopFromRemote()
+    override fun onPause(){
+        if(!finished) end("pause","Видеотест приостановлен при выходе из приложения.")
+        if (!checkingCovers) view?.onPause()
+        super.onPause()
+    }
     override fun onDestroy(){
         main.removeCallbacks(loop)
         view?.let { w-> (w.parent as? ViewGroup)?.removeView(w);w.stopLoading();w.destroy() };view=null

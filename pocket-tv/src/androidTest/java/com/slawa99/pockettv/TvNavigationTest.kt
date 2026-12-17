@@ -472,6 +472,13 @@ class TvNavigationTest {
 
         click("nav_5")
         instrument.runOnMainSync { app.videoOpened() }
+        expectFocus("video_yes")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("video_profile")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("video_no")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("video_skip")
+        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("video_no")
+        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("video_profile")
+        key(KeyEvent.KEYCODE_DPAD_UP); expectFocus("video_yes")
         screenshot(activity, "03-help-feedback")
         click("video_yes")
         assertEquals("general (ALT11)", app.confirmedName)
@@ -484,6 +491,12 @@ class TvNavigationTest {
         assertFalse(app.notice.contains("Сохранена рабочая"))
         instrument.runOnMainSync { assertEquals("next_strategy", activity.currentFocus?.tag) }
         screenshot(activity, "04-help-next")
+        instrument.runOnMainSync { app.videoOpened(true) }
+        expectFocus("video_yes")
+        key(KeyEvent.KEYCODE_DPAD_DOWN); expectFocus("video_no")
+        click("video_skip")
+        assertFalse(app.awaitingVideo)
+        assertFalse(app.smartConfirmed)
         instrument.runOnMainSync {
             app.videoOpened(true)
             app.videoWorks()

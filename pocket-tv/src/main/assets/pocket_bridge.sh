@@ -61,12 +61,12 @@ idle_required() {
     # A Magisk boot/start or a tester opened outside the app may not own our lock.
     # Only match the actual script and its first argument, never a shell -c string.
     snapshot=$(ps -A -o PID,ARGS 2>/dev/null) || fail 'Не удалось проверить, не запускается ли уже модуль.'
-    pending=$(printf '%s\n' "$snapshot" | awk -v cli="$CLI" -v boot="$MOD/service.sh" '
+    pending=$(printf '%s\n' "$snapshot" | awk -v cli="$CLI" -v net="$SESSION/.net." -v boot="$MOD/service.sh" '
         $1 ~ /^[0-9]+$/ {
             i=2
             if ($i ~ /(^|\/)(busybox|toybox)$/ && $(i+1) ~ /^(ash|sh)$/) i++
             if ($i ~ /(^|\/)(sh|ash|bash|mksh)$/) i++
-            if ($i==cli && $(i+1)=="test") testing=1
+            if (($i==cli || (index($i,net)==1 && $i~/\/test[.]sh$/)) && $(i+1)=="test") testing=1
             if ($i==boot || ($i==cli && ($(i+1)=="start" || $(i+1)=="restart"))) starting=1
         }
         END { if (testing) print "test"; else if (starting) print "start" }')
@@ -905,6 +905,125 @@ complete_results() {
         END { exit (bad || !seen || remaining != 0) }
     ' "$SESSION/names" "$SESSION/test.log"
 }
+# Verified v73-sv1 and v74-sv1 have the same test CLI. Only the private
+# per-session copy calls these helpers. The installed CLI stays untouched.
+# SV_NET_HELPERS_BEGIN
+sv_net_clock() {
+    sv_now=
+    if [ -r /proc/uptime ]; then read -r sv_now sv_unused < /proc/uptime || sv_now=; fi
+}
+sv_net_live() {
+    [ -n "$_nfqws_tick" ] && [ "$(sv_tick "$_nfqws_pid")" = "$_nfqws_tick" ] &&
+        [ "/proc/$_nfqws_pid/exe" -ef "$_test_nfqws" ]
+}
+sv_net_read() {
+    IFS= read -r sv_status < "$SV_NET_WORK/$sv_url_idx.$1" || return 1
+    case "$sv_status" in OK@*|ERR@*|DNS@*|SSL@*|UNSUP@*) return 0;; *) return 1;; esac
+}
+sv_net_measure() {
+    # Never overlap strategies. Each protocol uses the original _curl_probe,
+    # including a fresh curl process, the certificate store and the full -m 8.
+    # A missing worker is not a network failure. Drain the entire group and
+    # reject an incomplete batch rather than counting it as a negative result.
+    _probe_pids=
+    sv_url_idx=0
+    sv_jobs=0
+    for sv_url in $TEST_TARGET_URLS; do
+        sv_url_idx=$((sv_url_idx + 1))
+        for sv_tls in http 12 13; do
+            sv_arg=$sv_tls
+            if [ "$sv_tls" = http ]; then sv_arg=; fi
+            ( _curl_probe "$sv_url" "$sv_arg" && printf '\n' ) > "$SV_NET_WORK/$sv_url_idx.$sv_tls" &
+            _probe_pids="$_probe_pids $!"
+        done
+    done
+    sv_jobs_ok=1
+    for sv_pid in $_probe_pids; do
+        sv_jobs=$((sv_jobs + 1))
+        wait "$sv_pid" || sv_jobs_ok=0
+    done
+    _probe_pids=
+    [ "$sv_jobs_ok" = 1 ] && [ "$sv_url_idx" = "$SV_NET_HOSTS" ] &&
+        [ "$sv_jobs" -eq $((SV_NET_HOSTS * 3)) ]
+}
+sv_net_collect() {
+    sv_url_idx=$1
+    sv_net_read http || return 1; _probe_http=$sv_status
+    sv_net_read 12 || return 1; _probe_12=$sv_status
+    sv_net_read 13 || return 1; _probe_13=$sv_status
+}
+sv_net_invalid() {
+    echo "! SV: incomplete network measurement"
+    cleanup_test_runtime
+}
+# SV_NET_HELPERS_END
+
+# The line ranges below refer only to the pinned source. Also check the
+# generated hash and shell syntax before we stop the user's service.
+network_runner_hash=0ec2c8c24d399010d865001b433aae6146020f26c0af6499808878236084eedd
+prepare_network_runner() (
+    case "$(version_code "$MOD"):$(sed -n 's/^version=//p' "$MOD/module.prop")" in
+        73:v73-sv1|74:v74-sv1) ;; *) exit 1;;
+    esac
+    [ ! -L "$CLI" ] && [ ! -L "$MOD/sv-process.sh" ] &&
+        [ "$(file_hash "$CLI")" = "$trial_cli" ] && [ "$(fast_start_mode)" != unsupported ] &&
+        [ "$(file_hash "$MOD/sv-process.sh")" = efd7a4c45a3cd06763e3c4aa04a92d4798b7f74dce83cb7166a3bcb7bf227280 ] || exit 1
+    LC_ALL=C awk '
+        NR==FNR {
+            if ($0=="# SV_NET_HELPERS_BEGIN") copy=1
+            if ($0=="# SV_NET_HELPERS_END") copy=0
+            if (copy) helpers=helpers $0 "\n"
+            next
+        }
+        # The success/detail text is printed only in debug mode. Always
+        # classify the unmodified curl response, including unsupported TLS.
+        FNR==880 { print "    [ \"$_cp_exit\" -lt 126 ] || return 1"
+                   print "    if [ \"$TEST_DEBUG\" = 1 ]; then"; print; print "    else _cp_detail=; fi"; next }
+        FNR==915 { printf "%s", helpers; print; print "    sv_measured=0"; next }
+        FNR>=1004 && FNR<=1059 { next } # unrelated third-party diagnostics
+        FNR>=1172 && FNR<=1175 { next }
+        FNR==1176 { print "        sv_net_clock; sv_begin=$sv_now" }
+        FNR==1308 {
+            print "        sv_net_clock; sv_begin_http=$sv_now"
+            print "        sv_net_live && sv_net_measure || { sv_net_invalid; return 1; }"
+            print "        if ! sv_net_live; then"
+            print "            pid_is_running \"$_nfqws_pid\" && { sv_net_invalid; return 1; }"
+            print "            echo \"! Engine exited during measurement\""
+            print "            _nfqws_pid=; _nfqws_tick="
+            print "            cleanup_zapret_firewall 2>/dev/null"
+            print "            echo \"@@RESULT SKIP 0 0 0 0 0 0 $strategy_name\""
+            print "            continue"
+            print "        fi"
+            print "        sv_net_clock; sv_end_http=$sv_now"
+        }
+        FNR>=1308 && FNR<=1416 { next }
+        FNR==1422 { print "            sv_net_collect \"$_url_idx\" || { sv_net_invalid; return 1; }" }
+        FNR>=1422 && FNR<=1428 { next }
+        FNR==1472 { print "        [ $((st_ok + st_err + st_unsup)) -eq $((SV_NET_HOSTS * 3)) ] || { sv_net_invalid; return 1; }" }
+        FNR>=1473 && FNR<=1515 { next }
+        FNR==1520 {
+            print "        sv_net_clock"
+            print "        printf \"%s %s %s %s\\n\" \"$sv_begin\" \"$sv_begin_http\" \"$sv_end_http\" \"$sv_now\" >> \"$SV_NET_WORK/times\""
+            print "        sv_measured=1"
+        }
+        FNR>=1520 && FNR<=1523 { next }
+        FNR>=1527 && FNR<=1529 { next }
+        FNR>=1534 && FNR<=1573 { next } # SV Pocket ranks the @@RESULT rows
+        FNR==1577 { print "    [ \"${sv_measured:-0}\" = 1 ]"; next }
+        FNR>=1578 && FNR<=1599 { next }
+        { print }
+    ' "$0" "$CLI" > "$1" || exit 1
+    [ "$(file_hash "$1")" = "$network_runner_hash" ] && "$SHELL_BIN" -n "$1"
+)
+
+network_summary() {
+    [ -s "$SV_NET_WORK/times" ] || return 0
+    LC_ALL=C awk '
+        NF==4 && $1<= $2 && $2 <= $3 && $3 <= $4 { n++; prep+=$2-$1; probes+=$3-$2; close_time+=$4-$3 }
+        END { if (n) printf "Замерено стратегий %d · подготовка %.1f с · HTTP/TLS %.1f с · завершение %.1f с\n", n,prep,probes,close_time }
+    ' "$SV_NET_WORK/times" >> "$SESSION/network.log"
+}
+
 run_test() {
     identity "$$" > "$SESSION/owner"
     trap 'touch "$SESSION/cancel"' INT TERM
@@ -919,6 +1038,22 @@ run_test() {
     # Own restoration here, so cancellation uses the same cleanup path as completion.
     result=1
     prepared=0
+    test_cli=$CLI
+    SV_NET_WORK=
+    if [ "$(value "$SESSION/profile")" = youtube ]; then
+        set -- https://www.youtube.com https://youtu.be https://i.ytimg.com https://redirector.googlevideo.com
+        SV_NET_HOSTS=4
+    else
+        set --
+        SV_NET_HOSTS=9
+    fi
+    if SV_NET_WORK=$(mktemp -d "$SESSION/.net.XXXXXX") && prepare_network_runner "$SV_NET_WORK/test.sh"; then
+        export SV_NET_WORK SV_NET_HOSTS
+        test_cli="$SV_NET_WORK/test.sh"
+        echo "Сеть · параллельная проверка · $SV_NET_HOSTS адресов × 3 протокола · 8 с на запрос" > "$SESSION/network.log"
+    else
+        echo "Сеть · штатная проверка Pocket" > "$SESSION/network.log"
+    fi
     if "$SHELL_BIN" "$CLI" stop >> "$SESSION/test.log" 2>&1 && [ "$(service_status)" = stopped ]; then
         prepared=1
     else
@@ -927,10 +1062,7 @@ run_test() {
     if [ "$prepared" = 1 ] && [ ! -f "$SESSION/cancel" ]; then
         write_state running
         export ZAPRET_TEST_STRATEGIES="$SESSION/names"
-        if [ "$(value "$SESSION/profile")" = youtube ]; then
-            set -- https://www.youtube.com https://youtu.be https://i.ytimg.com https://redirector.googlevideo.com
-        else set --; fi
-        setsid "$SHELL_BIN" "$CLI" test "$@" >> "$SESSION/test.log" 2>&1 < /dev/null &
+        setsid "$SHELL_BIN" "$test_cli" test "$@" >> "$SESSION/test.log" 2>&1 < /dev/null &
         child=$!
         identity "$child" > "$SESSION/child"
         while alive "$SESSION/child"; do
@@ -945,6 +1077,9 @@ run_test() {
         result=$?
     fi
     write_state restoring
+    case "$SV_NET_WORK" in
+        "$SESSION"/.net.??????) network_summary; rm -rf "$SV_NET_WORK" ;;
+    esac
     printf 'cleanup\n' > "$SESSION/restore-step"
     printf 'SV Pocket: восстановление сервиса…\n' > "$SESSION/recovery.log"
     restore=ok
@@ -969,7 +1104,9 @@ run_test() {
     elif [ "$prepared" != 1 ]; then write_state failed
     elif [ "$result" -eq 0 ] && complete_results; then write_state completed
     else
-        if grep -q 'curl not found or not functional' "$SESSION/test.log"; then
+        if grep -q '^! SV: incomplete network measurement' "$SESSION/test.log"; then
+            printf 'Не удалось надёжно измерить одну из стратегий. Неполные результаты не участвуют в автовыборе.\n' > "$SESSION/error"
+        elif grep -q 'curl not found or not functional' "$SESSION/test.log"; then
             printf 'Не удалось запустить curl для сетевых проверок.\n' > "$SESSION/error"
         elif [ "$result" -eq 0 ]; then
             printf 'Неполные или некорректные результаты. Сохранили доступные данные. Повторите подбор.\n' > "$SESSION/error"
@@ -1168,7 +1305,7 @@ case "${1:-}" in
         fi
         printf '\n=== preflight.log ===\n'
         tail -n 80 "$BASE/preflight.log" 2>/dev/null
-        for file in test.log recovery.log runner.log; do
+        for file in test.log recovery.log runner.log network.log; do
             printf '\n=== %s ===\n' "$file"
             tail -n 4000 "$SESSION/$file" 2>/dev/null
         done

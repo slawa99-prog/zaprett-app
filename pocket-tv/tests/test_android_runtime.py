@@ -15,6 +15,7 @@ import time
 import urllib.request
 import zipfile
 from test_bridge import FAKE_PS
+from test_network_batch import GENERATOR, CLI, functions
 
 PROJECT = pathlib.Path(__file__).resolve().parents[1]
 DEVICE = '/data/local/tmp/pocket-tv-runtime-qa'
@@ -44,6 +45,10 @@ def note(text):
     REPORT.write_text('\n'.join(messages))
 
 
+class LocalServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.send_response(200)
@@ -60,7 +65,7 @@ with tempfile.TemporaryDirectory() as temp:
         run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
             '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
             '-keyout', str(tmp / (name + '.key')), '-out', str(tmp / (name + '.pem')))
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LocalServer(('127.0.0.1', 0), Handler)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(tmp / 'trusted.pem', tmp / 'trusted.key')
     server.socket = tls.wrap_socket(server.socket, server_side=True)
@@ -89,6 +94,47 @@ with tempfile.TemporaryDirectory() as temp:
     result = shell(*bad_command, check=False)
     assert result.returncode == 60, result.stdout
     note('Untrusted TLS certificate correctly rejected (curl exit 60)')
+
+    # Verify both the real Android awk/mksh generation and the batch using
+    # only a local HTTPS server. The generated full CLI is never run here.
+    fixture = PROJECT / 'build/net-fixture'
+    net = DEVICE + '/net'
+    shell('mkdir', '-p', net + '/system/bin', net + '/work')
+    for item in ['module.prop', 'common.sh', 'sv-process.sh', CLI]:
+        push(fixture / item, net + '/' + item)
+    generator = tmp / 'gen.sh'
+    generator.write_text(GENERATOR)
+    push(generator, net + '/gen.sh')
+    shell('env', 'POCKET_TV_MODULE=' + net, 'POCKET_TV_BASE=' + net, 'sh', net + '/gen.sh', net + '/runner.sh')
+    generated = shell('cat', net + '/runner.sh').stdout
+    assert 'sv_net_measure()' in generated
+    note('Android shell generated the hash-verified disposable v74-sv1 network tester')
+    for hosts, cert, expected in [(4, 'trusted', 'OK'), (9, 'trusted', 'OK'), (4, 'untrusted', 'SSL')]:
+        urls = ' '.join(f'https://127.0.0.1:{port}/probe-{i}' for i in range(hosts))
+        job = tmp / 'check.sh'
+        job.write_text(functions(generated) + f"""
+local_https() {{
+    {DEVICE}/curl-native --disable --cacert {DEVICE}/{cert}.pem --noproxy '*' "$@"
+}}
+TEST_DEBUG=0
+TEST_CURL=local_https
+SV_NET_WORK={net}/work
+SV_NET_HOSTS={hosts}
+TEST_TARGET_URLS='{urls}'
+sv_net_measure || exit 11
+n=0
+while [ "$n" -lt "$SV_NET_HOSTS" ]; do
+    n=$((n+1))
+    sv_net_collect "$n" || exit 12
+    echo "$_probe_http $_probe_12 $_probe_13"
+done
+""")
+        push(job, net + '/check.sh')
+        responses = shell('sh', net + '/check.sh').stdout.splitlines()
+        assert len(responses) == hosts, responses
+        for line in responses:
+            assert [v.split('@')[0] for v in line.split()] == [expected] * 3, responses
+        note(f'Parallel HTTPS on Android, {hosts} x 3 probes with {cert} certificate all returned {expected}')
 
     release = tmp / 'pocket-v71.zip'
     urllib.request.urlretrieve('https://github.com/sevcator/zapret-pocket/releases/download/71/zapret-pocket.zip', release)

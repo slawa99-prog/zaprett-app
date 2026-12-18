@@ -61,13 +61,13 @@ idle_required() {
     # A Magisk boot/start or a tester opened outside the app may not own our lock.
     # Only match the actual script and its first argument, never a shell -c string.
     snapshot=$(ps -A -o PID,ARGS 2>/dev/null) || fail 'Не удалось проверить, не запускается ли уже модуль.'
-    pending=$(printf '%s\n' "$snapshot" | awk -v cli="$CLI" -v net="$SESSION/.net." -v boot="$MOD/service.sh" '
+    pending=$(printf '%s\n' "$snapshot" | awk -v cli="$CLI" -v trial="$BASE/.trial." -v net="$SESSION/.net." -v boot="$MOD/service.sh" '
         $1 ~ /^[0-9]+$/ {
             i=2
             if ($i ~ /(^|\/)(busybox|toybox)$/ && $(i+1) ~ /^(ash|sh)$/) i++
             if ($i ~ /(^|\/)(sh|ash|bash|mksh)$/) i++
             if (($i==cli || (index($i,net)==1 && $i~/\/test[.]sh$/)) && $(i+1)=="test") testing=1
-            if ($i==boot || ($i==cli && ($(i+1)=="start" || $(i+1)=="restart"))) starting=1
+            if ($i==boot || ((index($i,trial)==1 && $i~/\/restart[.]sh$/) && $(i+1)=="restart") || ($i==cli && ($(i+1)=="start" || $(i+1)=="restart"))) starting=1
         }
         END { if (testing) print "test"; else if (starting) print "start" }')
     case "$pending" in
@@ -956,11 +956,101 @@ sv_net_invalid() {
     echo "! SV: incomplete network measurement"
     cleanup_test_runtime
 }
+# Preserve the stock grace periods and PID checks. A process already gone
+# after TERM need not spend a full second in the first polling interval.
+sv_net_term() (
+    p=$1; t=$2; r=engine
+    [ -n "$t" ] || exit 1
+    if [ "$(sv_role "$p" "$r")" != "$t" ]; then
+        [ "$(sv_tick "$p")" != "$t" ]; exit $?
+    fi
+    sv_signal TERM "$r:$p:$t"
+    for interval in 0.1 0.2 0.3 0.4 1 1; do
+        [ "$(sv_tick "$p")" = "$t" ] || exit 0
+        sleep "$interval" || { sv_term_child "$p" "$t" "$r"; exit $?; }
+    done
+    sv_signal KILL "$r:$p:$t"
+    for n in 1 2; do [ "$(sv_tick "$p")" = "$t" ] || exit 0; sleep 1; done
+    [ "$(sv_tick "$p")" != "$t" ]
+)
+# Reuse only an identical, fully installed setup. No response, process or
+# measured time crosses a strategy boundary. Never export table contents.
+sv_net_table() (
+    rules=$("$1" $IPT_LOCK_WAIT -t mangle -S 2>/dev/null) || exit 1
+    [ -n "$rules" ] || exit 1
+    printf '%s\n' "$rules" | LC_ALL=C awk -v pre="$CHAIN_ZAPRET_PRE" -v post="$CHAIN_ZAPRET_POST" -v want="$2" '
+        $1=="-A" && $2=="PREROUTING" && !seenpre++ { if ($3=="-j" && $4==pre && NF==4) a=1 }
+        $1=="-A" && $2=="POSTROUTING" && !seenpost++ { if ($3=="-j" && $4==post && NF==4) b=1 }
+        $1=="-A" && $2==pre { x++ }
+        $1=="-A" && $2==post { y++ }
+        END { exit !(a && b && x==want && y==want) }
+    ' || exit 1
+    printf '%s\n' "$rules"
+)
+sv_net_tables() (
+    set -f; count=0
+    for port in $_tcp_ports $_udp_ports; do
+        case "$sv_scope:$port" in single:*-*) continue;; esac
+        count=$((count+1))
+    done
+    [ "$count" -gt 0 ] || exit 1
+    sv_net_table iptables "$count" || exit 1
+    if [ "$HAS_IP6_NFQUEUE" = 1 ]; then
+        sv_net_table ip6tables "$count" || exit 1
+    elif command -v ip6tables >/dev/null 2>&1; then
+        sv_net_table ip6tables 0 || exit 1
+    fi
+)
+sv_net_clear() {
+    sv_plan_saved=; sv_tables_saved=; sv_scope=
+    cleanup_zapret_firewall 2>/dev/null
+}
+# The stock command passes its port as argument 7. Some builds reject both
+# ranges. Only a wholly successful group may be reused. Issue every rejected
+# range command again on every trial, in order, and rebuild if support changes.
+sv_net_append() {
+    case "$7" in
+        *-*) if append_unique_rule "$@"; then sv_single_only=0; else sv_all_added=0; fi ;;
+        *) [ "$sv_retry" = 1 ] || append_unique_rule "$@" || { sv_all_added=0; sv_single_only=0; } ;;
+    esac
+}
+sv_net_verified() {
+    [ "$sv_plan" = "$sv_plan_saved" ] && sv_current=$(sv_net_tables) &&
+        [ -n "$sv_current" ] && [ "$sv_current" = "$sv_tables_saved" ] || return 1
+    if [ "$sv_scope" = single ]; then
+        sv_retry=1; sv_single_only=1
+        sv_install_layout
+        sv_retry=0
+        [ "$sv_single_only" = 1 ] || return 1
+    fi
+}
+sv_net_setup() {
+    sv_plan="$_tcp_ports|$_udp_ports|$HAS_IP6_NFQUEUE|$_iCBo|$_iCBr|$_i6CBo|$_i6CBr|$_iMark|$_i6Mark"
+    sv_reused=0
+    if [ -n "$sv_plan_saved" ]; then
+        if sv_net_verified; then
+            sv_reused=1
+            return 0
+        fi
+        sv_net_clear
+        ensure_zapret_firewall_base 2>/dev/null
+    fi
+    sv_retry=0; sv_all_added=1; sv_single_only=1; sv_scope=
+    sv_install_layout
+    if [ "$sv_all_added" = 1 ]; then sv_scope=all
+    elif [ "$sv_single_only" = 1 ]; then sv_scope=single
+    fi
+    if [ -n "$sv_scope" ] && sv_tables_saved=$(sv_net_tables) && [ -n "$sv_tables_saved" ]; then
+        sv_plan_saved=$sv_plan
+    else
+        sv_plan_saved=; sv_tables_saved=
+    fi
+}
 # SV_NET_HELPERS_END
 
 # The line ranges below refer only to the pinned source. Also check the
 # generated hash and shell syntax before we stop the user's service.
-network_runner_hash=0ec2c8c24d399010d865001b433aae6146020f26c0af6499808878236084eedd
+network_runner_hash=b8b6382dfa8451848ee02ba321988a03f60d7160b2c9dafcdb9ef53d47ec51de
 prepare_network_runner() (
     case "$(version_code "$MOD"):$(sed -n 's/^version=//p' "$MOD/module.prop")" in
         73:v73-sv1|74:v74-sv1) ;; *) exit 1;;
@@ -979,10 +1069,15 @@ prepare_network_runner() (
         # classify the unmodified curl response, including unsupported TLS.
         FNR==880 { print "    [ \"$_cp_exit\" -lt 126 ] || return 1"
                    print "    if [ \"$TEST_DEBUG\" = 1 ]; then"; print; print "    else _cp_detail=; fi"; next }
-        FNR==915 { printf "%s", helpers; print; print "    sv_measured=0"; next }
+        FNR==915 { printf "%s", helpers; print; print "    sv_measured=0; sv_plan_saved=; sv_tables_saved="; next }
         FNR>=1004 && FNR<=1059 { next } # unrelated third-party diagnostics
         FNR>=1172 && FNR<=1175 { next }
         FNR==1176 { print "        sv_net_clock; sv_begin=$sv_now" }
+        FNR==1226 { print "        [ -n \"$sv_plan_saved\" ] || ensure_zapret_firewall_base 2>/dev/null"; next }
+        FNR==1256 { print "        sv_install_layout() {" }
+        FNR>=1256 && FNR<=1278 { sub(/append_unique_rule /,"sv_net_append "); print; next }
+        FNR==1279 { print "        }"; print "        sv_net_setup" }
+        FNR==1296 { print "            sv_net_clear"; next }
         FNR==1308 {
             print "        sv_net_clock; sv_begin_http=$sv_now"
             print "        sv_net_live && sv_net_measure || { sv_net_invalid; return 1; }"
@@ -990,7 +1085,7 @@ prepare_network_runner() (
             print "            pid_is_running \"$_nfqws_pid\" && { sv_net_invalid; return 1; }"
             print "            echo \"! Engine exited during measurement\""
             print "            _nfqws_pid=; _nfqws_tick="
-            print "            cleanup_zapret_firewall 2>/dev/null"
+            print "            sv_net_clear"
             print "            echo \"@@RESULT SKIP 0 0 0 0 0 0 $strategy_name\""
             print "            continue"
             print "        fi"
@@ -1001,9 +1096,11 @@ prepare_network_runner() (
         FNR>=1422 && FNR<=1428 { next }
         FNR==1472 { print "        [ $((st_ok + st_err + st_unsup)) -eq $((SV_NET_HOSTS * 3)) ] || { sv_net_invalid; return 1; }" }
         FNR>=1473 && FNR<=1515 { next }
+        FNR==1516 { sub(/sv_term_child /,"sv_net_term "); print; next }
+        FNR==1518 { print "        [ -n \"$sv_plan_saved\" ] || sv_net_clear"; next }
         FNR==1520 {
             print "        sv_net_clock"
-            print "        printf \"%s %s %s %s\\n\" \"$sv_begin\" \"$sv_begin_http\" \"$sv_end_http\" \"$sv_now\" >> \"$SV_NET_WORK/times\""
+            print "        printf \"%s %s %s %s %s\\n\" \"$sv_begin\" \"$sv_begin_http\" \"$sv_end_http\" \"$sv_now\" \"$sv_reused\" >> \"$SV_NET_WORK/times\""
             print "        sv_measured=1"
         }
         FNR>=1520 && FNR<=1523 { next }
@@ -1019,8 +1116,9 @@ prepare_network_runner() (
 network_summary() {
     [ -s "$SV_NET_WORK/times" ] || return 0
     LC_ALL=C awk '
-        NF==4 && $1<= $2 && $2 <= $3 && $3 <= $4 { n++; prep+=$2-$1; probes+=$3-$2; close_time+=$4-$3 }
-        END { if (n) printf "Замерено стратегий %d · подготовка %.1f с · HTTP/TLS %.1f с · завершение %.1f с\n", n,prep,probes,close_time }
+        NF==5 && $1<= $2 && $2 <= $3 && $3 <= $4 { n++; reused+=$5; prep+=$2-$1; probes+=$3-$2; close_time+=$4-$3 }
+        END { if (n) printf "Замерено стратегий %d · подготовка %.1f с · HTTP/TLS %.1f с · завершение %.1f с\n", n,prep,probes,close_time
+              if (n) printf "Без повторной настройки сети %d из %d · каждый замер с новым процессом\n",reused,n }
     ' "$SV_NET_WORK/times" >> "$SESSION/network.log"
 }
 
@@ -1050,7 +1148,7 @@ run_test() {
     if SV_NET_WORK=$(mktemp -d "$SESSION/.net.XXXXXX") && prepare_network_runner "$SV_NET_WORK/test.sh"; then
         export SV_NET_WORK SV_NET_HOSTS
         test_cli="$SV_NET_WORK/test.sh"
-        echo "Сеть · параллельная проверка · $SV_NET_HOSTS адресов × 3 протокола · 8 с на запрос" > "$SESSION/network.log"
+        echo "Сеть · параллельная проверка · адресов $SV_NET_HOSTS · 3 протокола · 8 с на запрос" > "$SESSION/network.log"
     else
         echo "Сеть · штатная проверка Pocket" > "$SESSION/network.log"
     fi
@@ -1119,6 +1217,144 @@ run_test() {
 
 # A video trial changes the live service, not the strategy selected for the next boot.
 # Pocket 71–74 reads the selection when it starts; "strategy" alone does not restart it.
+# Run these helpers only in a verified, private copy of v74-sv1's restart
+# command. No script is installed or sourced when reading service status.
+# SV_RESTART_BEGIN
+sv_mark_restart() {
+    if [ -r /proc/uptime ] && read -r sv_when sv_ignore < /proc/uptime; then
+        printf '%s\n' "$sv_when" >> "$SV_RESTART_DIR/clock"
+    fi
+    return 0
+}
+
+# One process search per role, still using the module's executable, parent,
+# PID and birth-tick checks. Only the original drain code may signal a process.
+sv_search_roles() (
+    phase=$1; shift
+    jobs=
+    for role in "$@"; do
+        (
+            case "$phase" in
+                scan) members=$(sv_members "$role") || exit 1
+                      printf '%s\n' "$members" ;;
+                vacant) sv_has "$role"; [ "$?" = 1 ] ;;
+                *) exit 1 ;;
+            esac
+        ) > "$SV_RESTART_DIR/$role" &
+        jobs="$jobs $!"
+    done
+    ok=1; count=0
+    for job in $jobs; do
+        wait "$job" || ok=0
+        count=$((count+1))
+    done
+    [ "$ok" = 1 ] && [ "$count" = "$#" ] || exit 1
+    [ "$phase" = scan ] || exit 0
+    for role in "$@"; do
+        cat "$SV_RESTART_DIR/$role" || exit 1
+    done
+)
+sv_snapshot() (
+    if [ "$1" != all ]; then sv_serial_snapshot "$1"; exit $?; fi
+    if items=$(sv_search_roles scan runner resolver engine dns); then
+        for item in $items; do printf '%s\n' "$item"; done
+    else
+        sv_serial_snapshot all
+    fi
+)
+
+# The five local validations are independent. If the stock function wants
+# to activate, fetch or repair even one list, leave ALL writes to the original
+# sequential implementation. No list, URL, or credentials in the timing log.
+sv_confirm_list() (
+    id=$1; boot=$2
+    sv_list_vars "$id" || { [ "$?" = 1 ]; exit $?; }
+    [ -d "$pool" ] && [ -f "$pool/used-$id" ] || exit 1
+    marker=$(cat "$pool/used-$id") || exit 1
+    [ "${marker%% *}" = "$key" ] || exit 1
+    if [ -f "$slot/ready" ]; then
+        read -r fetched digest < "$slot/ready" || exit 1
+        case "$digest" in ''|*[!0-9a-f]*) exit 1;; esac
+        [ "${#digest}" = 64 ] || exit 1
+        if [ "$fetched" != "$boot" ]; then
+            [ "$marker" = "$key $digest" ] && sv_list_ok "$id" "$dest"
+            exit $?
+        fi
+    fi
+    sv_existing_list "$id"
+)
+sv_lists_unchanged() (
+    IFS= read -r boot < /proc/sys/kernel/random/boot_id || exit 1
+    [ -d "$SERVICE_DIR/sv-list-cache" ] || exit 1
+    jobs=
+    for id in general cloaking names ips ipset; do
+        sv_confirm_list "$id" "$boot" >/dev/null 2>&1 &
+        jobs="$jobs $!"
+    done
+    ok=1; count=0
+    for job in $jobs; do
+        wait "$job" || ok=0
+        count=$((count+1))
+    done
+    [ "$ok" = 1 ] && [ "$count" = 5 ]
+)
+# SV_RESTART_END
+
+restart_runner_hash=5bcb6d4d44604e2d8460cbaa5de41dbea16b39ea6ae90355e6d77e5cb6138255
+prepare_restart_runner() (
+    [ "$(version_code "$MOD")" = 74 ] && grep -qx 'version=v74-sv1' "$MOD/module.prop" || exit 1
+    for part in "$MOD" "$MOD/system" "$MOD/system/bin" "$CLI" "$MOD/zapret" "$MOD/dnscrypt" \
+        "$MOD/sv-process.sh" "$MOD/sv-lists.sh" "$MOD/zapret/zapret.sh" "$MOD/dnscrypt/dnscrypt.sh"; do
+        [ ! -L "$part" ] || exit 1
+    done
+    [ "$(fast_start_mode)" != unsupported ] &&
+        [ "$(file_hash "$CLI")" = "$trial_cli" ] &&
+        [ "$(file_hash "$MOD/sv-process.sh")" = efd7a4c45a3cd06763e3c4aa04a92d4798b7f74dce83cb7166a3bcb7bf227280 ] &&
+        [ "$(file_hash "$MOD/sv-lists.sh")" = a77ce5c60ace40ab0a3a2395b235d1709b76aa300de4190d138448acee746279 ] &&
+        [ "$(file_hash "$MOD/zapret/zapret.sh")" = 73388f6bfa594f560c6740bb7c6ef9d7773d890bf947edb5b56006f5704aac47 ] &&
+        [ "$(file_hash "$MOD/dnscrypt/dnscrypt.sh")" = a3b8ba4b91b571159c556cc9c33de4bdfad72ef762359515bd0b222c0c367c5c ] || exit 1
+    LC_ALL=C awk '
+        FILENAME==ARGV[1] {
+            if ($0=="# SV_RESTART_BEGIN") copy=1
+            if ($0=="# SV_RESTART_END") copy=0
+            if (copy) helpers=helpers $0 "\n"
+            next
+        }
+        FILENAME==ARGV[2] {
+            if ($0=="sv_snapshot() {") { copy=1; sub(/^sv_snapshot/, "sv_serial_snapshot") }
+            if (copy) serial=serial $0 "\n"
+            if ($0=="}") copy=0
+            next
+        }
+        FNR==26 { printf "%s%s",serial,helpers }
+        FNR==613 { print "    sv_mark_restart"; print "    sv_lists_unchanged || sv_prepare_lists || return 1"; next }
+        FNR==638 { print "    sv_mark_restart" }
+        FNR==644 { print "    if ! sv_search_roles vacant runner resolver engine dns; then" }
+        FNR==647 { print; print "    fi"; next }
+        FNR==669 { print "    sv_mark_restart" }
+        FNR==708 { print; print "    sv_mark_restart"; next }
+        FNR==710 { print "    sv_mark_restart"; print; print "    sv_rc=$?; sv_mark_restart; return \"$sv_rc\""; next }
+        { print }
+    ' "$0" "$MOD/sv-process.sh" "$CLI" > "$1" || exit 1
+    [ "$(file_hash "$1")" = "$restart_runner_hash" ] && "$SHELL_BIN" -n "$1"
+)
+
+video_trial_start() (
+    if [ "$1" != restart ]; then video_cli "$1"; exit $?; fi
+    SV_RESTART_DIR=$(mktemp -d "$BASE/.trial.XXXXXX") || { video_cli "$1"; exit $?; }
+    trap 'rm -rf "$SV_RESTART_DIR"' EXIT
+    if ! prepare_restart_runner "$SV_RESTART_DIR/restart.sh"; then
+        video_cli "$1"; exit $?
+    fi
+    export SV_RESTART_DIR
+    CLI="$SV_RESTART_DIR/restart.sh"
+    video_cli restart || exit 1
+    if [ -s "$SV_RESTART_DIR/clock" ]; then
+        awk 'NF==1 { stamps=stamps " " $1 } END { if (NR==6) print "@@VIDEO_RESTART" stamps }' "$SV_RESTART_DIR/clock"
+    fi
+    exit 0
+)
+
 video_cli() (
     # Stock Pocket prints its selection prompt to stderr WITHOUT a newline.
     # su merges streams. Keep all CLI chatter (also from restart) off the
@@ -1241,7 +1477,7 @@ video_transition() {
               [ "$(value "$choice")" = "$wanted" ] || exit 1
               if [ "$timed" = 1 ]; then read -r vt2 vtdummy </proc/uptime || timed=0; fi
               ok=0
-              if video_cli "$run" && confirm_live "$wanted"; then ok=1; fi
+              if video_trial_start "$run" && confirm_live "$wanted"; then ok=1; fi
               if [ "$timed" = 1 ]; then read -r vt3 vtdummy </proc/uptime || timed=0; fi
               trial_restore && [ "$(value "$choice")" = "$original" ] || exit 1
               selector=$mode; mode=unchanged

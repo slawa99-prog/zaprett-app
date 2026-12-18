@@ -288,6 +288,14 @@ class VideoScoreTest {
         assertNull(videoTimings("@@VIDEO_TIMES 1 4 2 6 8"))
         assertNull(videoTimings("@@VIDEO_TIMES 1 2 NaN 3 4"))
         assertNull(videoTimings("@@VIDEO ready"))
+        val restart = "@@VIDEO_RESTART 155.2 156 156.5 156.9 157.0 160.7"
+        val detail = videoTimings("$restart\n$line")!!
+        assertTrue(detail.contains("остановка 800 мс"))
+        assertTrue(detail.endsWith("готовность 3700 мс"))
+        for (invalid in listOf("$restart\n$restart", "$restart 9", "@@VIDEO_RESTART 2 4 3 6 8 9",
+            "@@VIDEO_RESTART 0 1 2 NaN 4 5", "@@VIDEO_RESTART 0 1 2 3 4 999")) {
+            assertEquals(videoTimings(line), videoTimings("$line\n$invalid"))
+        }
         assertEquals("ready",videoReply("try","A","$line\n@@VIDEO ready"))
     }
 

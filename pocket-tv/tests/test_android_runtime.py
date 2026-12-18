@@ -15,7 +15,8 @@ import time
 import urllib.request
 import zipfile
 from test_bridge import FAKE_PS
-from test_network_batch import GENERATOR, CLI, functions
+from test_network_batch import GENERATOR, FIXTURE, functions
+from test_switches import RESTART, checks
 
 PROJECT = pathlib.Path(__file__).resolve().parents[1]
 DEVICE = '/data/local/tmp/pocket-tv-runtime-qa'
@@ -99,8 +100,8 @@ with tempfile.TemporaryDirectory() as temp:
     # only a local HTTPS server. The generated full CLI is never run here.
     fixture = PROJECT / 'build/net-fixture'
     net = DEVICE + '/net'
-    shell('mkdir', '-p', net + '/system/bin', net + '/work')
-    for item in ['module.prop', 'common.sh', 'sv-process.sh', CLI]:
+    shell('mkdir', '-p', net + '/system/bin', net + '/work', net + '/zapret', net + '/dnscrypt')
+    for item in FIXTURE:
         push(fixture / item, net + '/' + item)
     generator = tmp / 'gen.sh'
     generator.write_text(GENERATOR)
@@ -109,6 +110,17 @@ with tempfile.TemporaryDirectory() as temp:
     generated = shell('cat', net + '/runner.sh').stdout
     assert 'sv_net_measure()' in generated
     note('Android shell generated the hash-verified disposable v74-sv1 network tester')
+    generator.write_text(RESTART)
+    push(generator, net + '/gen-restart.sh')
+    shell('env', 'POCKET_TV_MODULE=' + net, 'POCKET_TV_BASE=' + net,
+          'sh', net + '/gen-restart.sh', net + '/restart.sh')
+    restart = shell('cat', net + '/restart.sh').stdout
+    switches = tmp / 'switches.sh'
+    switches.write_text(checks(generated, restart, 6))
+    push(switches, net + '/work/switches.sh')
+    summary = shell('sh', '-c', f'cd {net}/work && sh switches.sh').stdout
+    assert '5 verified reuses' in summary and 'stale lists OK' in summary, summary
+    note('Android shell verified the temporary restart, isolation and fallback with mock operations')
     for hosts, cert, expected in [(4, 'trusted', 'OK'), (9, 'trusted', 'OK'), (4, 'untrusted', 'SSL')]:
         urls = ' '.join(f'https://127.0.0.1:{port}/probe-{i}' for i in range(hosts))
         job = tmp / 'check.sh'

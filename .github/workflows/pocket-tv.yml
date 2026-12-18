@@ -161,7 +161,7 @@ jobs:
       - uses: android-actions/setup-android@v4
       - uses: actions/checkout@v4
         with:
-          ref: 19afcb87323154652ed1d959e53293dbd419888b
+          ref: 07bd97375a0c2686a14b708d17bf398002c0db63
           path: qa-previous
       - name: Compare progress with the previous release
         run: sudo python3 pocket-tv/tests/test_progress_equivalence.py qa-previous/pocket-tv/src/main/assets/pocket_bridge.sh --measure
@@ -198,6 +198,7 @@ jobs:
         run: |
           python3 -B pocket-tv/tests/test_network_batch.py /tmp/pocket74-test.zip \
             qa-module/pocket-tv/module/v74-sv1/v74-sv1.patch --fixture pocket-tv/build/net-fixture
+          python3 -B pocket-tv/tests/test_switches.py pocket-tv/build/net-fixture
       - name: Test remote navigation on Android 14
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -222,7 +223,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sv-pocket-1.6.4
+          name: sv-pocket-1.6.5
           path: |
             pocket-tv/build/outputs/apk/debug/*.apk
             pocket-tv/build/reports/

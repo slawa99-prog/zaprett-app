@@ -16,6 +16,8 @@ GENERATOR = BRIDGE.split('[ "$(id -u)" = 0 ] || fail')[0] + '\nprepare_network_r
 ARCHIVE_HASH = 'afdcd6a48ba97d3e43192bbed3b654e3e0afded4e4cd0e586a936b382cc9a3c2'
 PATCH_HASH = '3103d69c53f035be6d97a8b239bf902609ab1b8474e97d45dec2003a9707e66c'
 CLI = 'system/bin/zapret'
+FIXTURE = ['module.prop', 'common.sh', 'sv-process.sh', 'sv-lists.sh', 'zapret/zapret.sh',
+           'dnscrypt/dnscrypt.sh', CLI]
 YOUTUBE = ['https://www.youtube.com', 'https://youtu.be', 'https://i.ytimg.com',
            'https://redirector.googlevideo.com']
 
@@ -74,7 +76,8 @@ def batch(script):
     # Execute just the original measurements and @@RESULT emission. Omit module
     # startup/teardown, all firewall code and all configuration execution.
     start = script.index('        st_ok=0; st_err=0; st_unsup=0;')
-    end = script.index('        sv_term_child "$_nfqws_pid"', start)
+    terminate = 'sv_net_term' if 'sv_net_term()' in script else 'sv_term_child'
+    end = script.index('        ' + terminate + ' "$_nfqws_pid"', start)
     line = script.index("        printf '@@RESULT OK", end)
     code = script[start:end] + '\n'.join(script[line:].splitlines()[:2]) + '\n'
     assert 'iptables' not in code and 'sv_term_child' not in code
@@ -163,7 +166,7 @@ def test(archive, patch, fixture):
         assert len(targets) == 9 and set(YOUTUBE) <= set(targets)
         assert 'set -- ' + ' '.join(YOUTUBE) + '\n' in BRIDGE
         if fixture:
-            for name in ['module.prop', 'common.sh', 'sv-process.sh', CLI]:
+            for name in FIXTURE:
                 dest = fixture / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes((mod / name).read_bytes())

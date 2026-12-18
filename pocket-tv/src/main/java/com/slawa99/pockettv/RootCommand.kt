@@ -5,19 +5,27 @@ import java.util.concurrent.TimeUnit
 
 internal class RootCommandFailure(message: String, val diagnostic: String) : IllegalStateException(message)
 
-internal fun videoTimings(output: String): String? {
-    val stamps = output.lineSequence().singleOrNull { it.startsWith("@@VIDEO_TIMES ") }
+private fun timingIntervals(output: String, prefix: String, count: Int): List<Long>? {
+    val stamps = output.lineSequence().singleOrNull { it.startsWith(prefix) }
         ?.substringAfter(' ')?.split(' ')?.map { it.toDoubleOrNull() ?: return null } ?: return null
-    if (stamps.size != 5 || stamps.any { !it.isFinite() || it < 0 } ||
+    if (stamps.size != count || stamps.any { !it.isFinite() || it < 0 } ||
         stamps.zipWithNext().any { (x,y) -> y < x || y-x > 300 }) return null
-    val times = stamps.zipWithNext { x,y -> Math.round((y-x)*1000) }
+    return stamps.zipWithNext { x,y -> Math.round((y-x)*1000) }
+}
+
+internal fun videoTimings(output: String): String? {
+    val times = timingIntervals(output, "@@VIDEO_TIMES ", 5) ?: return null
     val selector = when (output.lineSequence().singleOrNull { it.startsWith("@@VIDEO_SELECTOR ") }) {
         "@@VIDEO_SELECTOR atomic" -> " · быстрый выбор"
         "@@VIDEO_SELECTOR menu" -> " · через меню"
         "@@VIDEO_SELECTOR unchanged" -> " · уже выбрана"
         else -> ""
     }
-    return "Подготовка ${times[0]} мс, выбор ${times[1]} мс, запуск и проверка ${times[2]} мс, возврат выбора ${times[3]} мс$selector"
+    val detail = timingIntervals(output, "@@VIDEO_RESTART ", 6)?.let { t ->
+        " · параллельная подготовка · остановка ${t[0]} мс, сеть и настройки ${t[1]} мс, " +
+            "списки ${t[2]} мс, запуск служб ${t[3]} мс, готовность ${t[4]} мс"
+    }.orEmpty()
+    return "Подготовка ${times[0]} мс, выбор ${times[1]} мс, запуск и проверка ${times[2]} мс, возврат выбора ${times[3]} мс$selector$detail"
 }
 
 internal fun videoReply(action: String, target: String, output: String): String {

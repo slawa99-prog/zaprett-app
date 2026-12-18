@@ -180,21 +180,22 @@ class Diagnostics(socketserver.StreamRequestHandler):
                 # expose a stale ring only, then use fixture-driven primary counts.
                 if raw.startswith('F ' + TV) and raw.endswith('E ' + TV):
                     candidate = data(SV, 'qa-live')
-                    if candidate == '2alt3':
+                    slot = self.server.series_slots.get(candidate)
+                    if slot == 3:
                         self.server.slow += 1
                         if self.server.slow in (4,8):
                             time.sleep(1.46)
                     lines = [s for s in raw.splitlines() if s.startswith(('F ', 'S '))]
                     lines.append('L SurfaceView[' + TV + '/.Fixture](BLAST)#84')
                     frames = [n for n in data(TV, 'frames').splitlines() if n.isdigit()]
-                    if candidate == '2alt3':
+                    if slot == 3:
                         lines.extend('0 ' + n + ' 0' for n in frames[-125:])
                         lines.append('T ' + shell('cat','/proc/uptime').split()[0])
                         if self.server.slow in (4,7):
                             time.sleep(1.37)
                     else:
                         lines.append('0 1000 0')
-                        count = len(frames) if candidate != '2alt4' else 0
+                        count = len(frames) if slot != 4 else 0
                         lines.append('H %d - - - 0' % count)
                     lines.append('E ' + TV)
                     raw = '\n'.join(lines)
@@ -344,6 +345,7 @@ def series(server):
     for package in (SV, TV):
         assert 'Success' in shell('pm', 'clear', package)
     server.snapshots = []
+    server.series_slots = {}
     server.controlled = 'series'
     server.slow = 0
     note('Series / 300 results, two missing sessions, delayed frames, stale SF and primary output counters')
@@ -369,6 +371,10 @@ def series(server):
     note('After first clip ' + repr(head['rows']))
     assert head['rows'][0][:2] == ['alt1','no_start'] and head['nativeTv'] and not head['webOnly'], head
     assert head['orig']=='2alt4' and len(head['q'])==300 and head['direct']=='qa-saved-300'
+    # The current choice goes first among tied scores. Inject delays at
+    # positions 3 and 4 even if the remaining names rotate in a future run.
+    assert head['q'][:4] == ['alt1','2alt4','2alt2','2alt3'], head['q'][:5]
+    server.series_slots = {candidate: i for i,candidate in enumerate(head['q'],1)}
     assert data(SV,'qa-selection')=='2alt4'
     scale = shell('settings','get','global','animator_duration_scale')
     try:

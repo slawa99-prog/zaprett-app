@@ -15,7 +15,7 @@ import time
 import urllib.request
 import zipfile
 from test_bridge import FAKE_PS
-from test_network_batch import GENERATOR, FIXTURE, functions
+from test_network_batch import GENERATOR, FIXTURE, functions, prepare
 from test_switches import RESTART, checks
 
 PROJECT = pathlib.Path(__file__).resolve().parents[1]
@@ -98,33 +98,35 @@ with tempfile.TemporaryDirectory() as temp:
 
     # Verify both the real Android awk/mksh generation and the batch using
     # only a local HTTPS server. The generated full CLI is never run here.
-    fixture = PROJECT / 'build/net-fixture'
-    net = DEVICE + '/net'
-    shell('mkdir', '-p', net + '/system/bin', net + '/work', net + '/zapret', net + '/dnscrypt')
-    for item in FIXTURE:
-        push(fixture / item, net + '/' + item)
-    generator = tmp / 'gen.sh'
-    generator.write_text(GENERATOR)
-    push(generator, net + '/gen.sh')
-    shell('env', 'POCKET_TV_MODULE=' + net, 'POCKET_TV_BASE=' + net, 'sh', net + '/gen.sh', net + '/runner.sh')
-    generated = shell('cat', net + '/runner.sh').stdout
-    assert 'sv_net_measure()' in generated
-    note('Android shell generated the hash-verified disposable v74-sv1 network tester')
-    generator.write_text(RESTART)
-    push(generator, net + '/gen-restart.sh')
-    shell('env', 'POCKET_TV_MODULE=' + net, 'POCKET_TV_BASE=' + net,
-          'sh', net + '/gen-restart.sh', net + '/restart.sh')
-    restart = shell('cat', net + '/restart.sh').stdout
-    switches = tmp / 'switches.sh'
-    switches.write_text(checks(generated, restart, 6))
-    push(switches, net + '/work/switches.sh')
-    summary = shell('sh', '-c', f'cd {net}/work && sh switches.sh').stdout
-    assert '5 verified reuses' in summary and 'stale lists OK' in summary, summary
-    note('Android shell verified the temporary restart, isolation and fallback with mock operations')
-    for hosts, cert, expected in [(4, 'trusted', 'OK'), (9, 'trusted', 'OK'), (4, 'untrusted', 'SSL')]:
-        urls = ' '.join(f'https://127.0.0.1:{port}/probe-{i}' for i in range(hosts))
-        job = tmp / 'check.sh'
-        job.write_text(functions(generated) + f"""
+    newer = tmp / 'net-sv2'
+    prepare(pathlib.Path('/tmp/pocket74-test.zip'), PROJECT/'module/v74-sv2/v74-sv2.patch', newer)
+    for edition,fixture in [('v74-sv1',PROJECT/'build/net-fixture'), ('v74-sv2',newer)]:
+        net = DEVICE + '/net-' + edition
+        shell('mkdir', '-p', net + '/system/bin', net + '/work', net + '/zapret', net + '/dnscrypt')
+        for item in FIXTURE:
+            push(fixture / item, net + '/' + item)
+        generator = tmp / 'gen.sh'
+        generator.write_text(GENERATOR)
+        push(generator, net + '/gen.sh')
+        shell('env', 'POCKET_TV_MODULE=' + net, 'POCKET_TV_BASE=' + net, 'sh', net + '/gen.sh', net + '/runner.sh')
+        generated = shell('cat', net + '/runner.sh').stdout
+        assert 'sv_net_measure()' in generated
+        note(f'Android shell generated the hash-verified disposable {edition} network tester')
+        generator.write_text(RESTART)
+        push(generator, net + '/gen-restart.sh')
+        shell('env', 'POCKET_TV_MODULE=' + net, 'POCKET_TV_BASE=' + net,
+              'sh', net + '/gen-restart.sh', net + '/restart.sh')
+        restart = shell('cat', net + '/restart.sh').stdout
+        switches = tmp / 'switches.sh'
+        switches.write_text(checks(generated, restart, 6))
+        push(switches, net + '/work/switches.sh')
+        summary = shell('sh', '-c', f'cd {net}/work && sh switches.sh').stdout
+        assert '5 verified reuses' in summary and 'stale lists OK' in summary, summary
+        note('Android shell verified the temporary restart, isolation and fallback with mock operations')
+        for hosts, cert, expected in [(4, 'trusted', 'OK'), (9, 'trusted', 'OK'), (4, 'untrusted', 'SSL')]:
+            urls = ' '.join(f'https://127.0.0.1:{port}/probe-{i}' for i in range(hosts))
+            job = tmp / 'check.sh'
+            job.write_text(functions(generated) + f"""
 local_https() {{
     {DEVICE}/curl-native --disable --cacert {DEVICE}/{cert}.pem --noproxy '*' "$@"
 }}
@@ -141,12 +143,12 @@ while [ "$n" -lt "$SV_NET_HOSTS" ]; do
     echo "$_probe_http $_probe_12 $_probe_13"
 done
 """)
-        push(job, net + '/check.sh')
-        responses = shell('sh', net + '/check.sh').stdout.splitlines()
-        assert len(responses) == hosts, responses
-        for line in responses:
-            assert [v.split('@')[0] for v in line.split()] == [expected] * 3, responses
-        note(f'Parallel HTTPS on Android, {hosts} x 3 probes with {cert} certificate all returned {expected}')
+            push(job, net + '/check.sh')
+            responses = shell('sh', net + '/check.sh').stdout.splitlines()
+            assert len(responses) == hosts, responses
+            for line in responses:
+                assert [v.split('@')[0] for v in line.split()] == [expected] * 3, responses
+            note(f'Parallel HTTPS on Android, {hosts} x 3 probes with {cert} certificate all returned {expected}')
 
     release = tmp / 'pocket-v71.zip'
     urllib.request.urlretrieve('https://github.com/sevcator/zapret-pocket/releases/download/71/zapret-pocket.zip', release)

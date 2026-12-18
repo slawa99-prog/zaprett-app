@@ -1287,7 +1287,7 @@ sv_pins() {
             sv_proc=d953dd1dca605e8e6ee1ee38e823482121dfe72911b2cf755539c39287a1d7fe
             sv_live=9f8bbe8f417372384d03b496b58d2251f57c494a1cb24ff74194fd5683b8b4c4
             sv_net_pin=a52af9175c0431344f112f1ac5d40d978fd91b279a520ed04768ee32c76c1123
-            sv_restart_pin=f075655fab583ac4caca1ad5fb3feb493eee30e4c0d5c121478bc48a40cf43c2 ;;
+            sv_restart_pin=07a9a649afc235fa497c1392f23051a8f229e3157b3b452d31b26f20171bd87d ;;
         *) return 1 ;;
     esac
 }
@@ -1496,20 +1496,40 @@ sv_mark_restart() {
     return 0
 }
 
-# One process search per role, still using the module's executable, parent,
-# PID and birth-tick checks. Only the original drain code may signal a process.
+# Run the pinned module's own discovery and identity checks. One subshell
+# per role; avoid the cat | awk | while pipeline, including on an empty scan.
+# A discovery or I/O error falls back to the original scanner.
+sv_scan_role() {
+    case "$1" in
+        runner) sf=$ZAPRET_PID_FILE ;;
+        resolver) sf=$DNSCRYPT_SUP_PID_FILE ;;
+        engine) sf=$NFQWS_PID_FILE ;;
+        dns) sf=$DNSCRYPT_PID_FILE ;;
+        *) return 1 ;;
+    esac
+    candidates="$SV_RESTART_DIR/$1.pids"
+    : > "$candidates" || return 1
+    if [ -e "$sf" ]; then
+        [ -f "$sf" ] && [ ! -L "$sf" ] || return 1
+        cat "$sf" >> "$candidates" && printf '\n' >> "$candidates" || return 1
+    fi
+    sv_named "$1" >> "$candidates" || [ "$?" = 1 ] || return 1
+    seen=' '
+    while IFS= read -r p; do
+        case "$p" in ''|*[!0-9]*) continue ;; esac
+        case "$seen" in *" $p "*) continue ;; esac
+        seen="$seen$p "
+        tick=$(sv_role "$p" "$1") || continue
+        printf '%s:%s:%s\n' "$1" "$p" "$tick" || return 1
+    done < "$candidates" || return 1
+    return 0
+}
+
 sv_search_roles() (
     phase=$1; shift
     jobs=
     for role in "$@"; do
-        (
-            case "$phase" in
-                scan) members=$(sv_members "$role") || exit 1
-                      printf '%s\n' "$members" ;;
-                vacant) sv_has "$role"; [ "$?" = 1 ] ;;
-                *) exit 1 ;;
-            esac
-        ) > "$SV_RESTART_DIR/$role" &
+        sv_scan_role "$role" > "$SV_RESTART_DIR/$role" &
         jobs="$jobs $!"
     done
     ok=1; count=0
@@ -1518,19 +1538,122 @@ sv_search_roles() (
         count=$((count+1))
     done
     [ "$ok" = 1 ] && [ "$count" = "$#" ] || exit 1
-    [ "$phase" = scan ] || exit 0
     for role in "$@"; do
-        cat "$SV_RESTART_DIR/$role" || exit 1
+        case "$phase" in
+            scan) while IFS= read -r item; do printf '%s\n' "$item"; done < "$SV_RESTART_DIR/$role" || exit 1 ;;
+            vacant) [ ! -s "$SV_RESTART_DIR/$role" ] || exit 1 ;;
+            *) exit 1 ;;
+        esac
     done
 )
-sv_snapshot() (
-    if [ "$1" != all ]; then sv_serial_snapshot "$1"; exit $?; fi
-    if items=$(sv_search_roles scan runner resolver engine dns); then
-        for item in $items; do printf '%s\n' "$item"; done
-    else
-        sv_serial_snapshot all
+sv_snapshot() {
+    if [ "$1" != all ]; then sv_serial_snapshot "$1"; return; fi
+    sv_search_roles scan runner resolver engine dns || sv_serial_snapshot all
+}
+
+# Preserve parent-before-worker ordering. Only sv_signal in sv-process.sh
+# revalidates the full identity and sends a signal. All jobs must finish
+# before grace starts. Keep abnormal large snapshots on the serial path.
+sv_request_stop() {
+    if [ "$#" -gt 8 ]; then
+        for st_item in "$@"; do sv_signal TERM "$st_item"; done
+        return
     fi
+    for st_group in supervisors workers; do
+        st_jobs=
+        for st_item in "$@"; do
+            case "$st_group:$st_item" in
+                supervisors:runner:*|supervisors:resolver:*|workers:engine:*|workers:dns:*)
+                    sv_signal TERM "$st_item" &
+                    st_jobs="$st_jobs $!" ;;
+            esac
+        done
+        for st_job in $st_jobs; do wait "$st_job" || :; done
+    done
+}
+
+# Passive polling only. An unreadable stat is inconclusive, never proof of
+# exit. An unchanged birth tick keeps waiting even across exec. Before KILL
+# or removing state the pinned drain still performs complete fresh scans.
+sv_still_here() {
+    st_pid=${1#*:}; st_pid=${st_pid%:*}; st_birth=${1##*:}
+    case "$st_pid" in ''|*[!0-9]*) return 0 ;; esac
+    [ -d "/proc/$st_pid" ] || return 1
+    IFS= read -r st_line < "/proc/$st_pid/stat" 2>/dev/null || return 0
+    set -- ${st_line##*) }
+    [ "$#" -ge 20 ] || return 0
+    case "$1" in Z|X|x) return 1 ;; esac
+    [ "${20}" = "$st_birth" ]
+}
+# Require the full grace period on platforms with unimplemented or rounded
+# fractional sleeps. Linux exposes uptime in hundredths of a second.
+sv_elapsed() {
+    read -r sv_now sv_rest < /proc/uptime || return 1
+    case "$sv_now:$1" in
+        *[!0-9.:]*|*.*.*:*|*:*.*.*) return 1 ;;
+        *.[0-9][0-9]:*.[0-9][0-9]) : ;;
+        *) return 1 ;;
+    esac
+    sv_seconds=$(( ${sv_now%%.*} - ${1%%.*} ))
+    [ "$sv_seconds" -gt "$2" ] || {
+        [ "$sv_seconds" = "$2" ] && [ "1${sv_now#*.}" -ge "1${1#*.}" ]
+    }
+}
+sv_poll_stop() (
+    set -f
+    # Keep the five-second grace even on shells that round sleeps to zero.
+    read -r st_start st_rest < /proc/uptime || exit 1
+    for st_second in 1 2 3 4 5; do
+        for st_part in 1 2 3 4 5 6 7 8 9 10; do
+            st_busy=
+            for st_entry in "$@"; do
+                sv_still_here "$st_entry" && { st_busy=1; break; }
+            done
+            [ -n "$st_busy" ] || exit 0
+            sleep 0.1 || exit 1
+        done
+    done
+    sv_elapsed "$st_start" 5
 )
+
+# A pidfile or a receipt can only trigger a probe; it cannot pass a trial.
+# Avoid walking procfs while the supervisors are still publishing their files.
+sv_published() {
+    [ -s "$RUN_DIR/sv-active" ] && [ -s "$NFQWS_PID_FILE" ] &&
+        [ -s "$ZAPRET_PID_FILE" ] && [ -s "$DNSCRYPT_SUP_PID_FILE" ] &&
+        [ -s "$DNSCRYPT_PID_FILE" ]
+}
+sv_probe_stack() (
+    zapret_core_running & core=$!
+    dnscrypt_supervisor_is_running & resolver=$!
+    dnscrypt_is_running & proxy=$!
+    ok=1
+    for job in "$core" "$resolver" "$proxy"; do wait "$job" || ok=0; done
+    [ "$ok" = 1 ]
+)
+sv_wait_stack() {
+    # Never consume a retry for an early probe. Keep the stock 15 full
+    # one-second opportunities if a stack publishes but fails verification.
+    read -r sv_started sv_rest < /proc/uptime || return 1
+    _waited=0
+    while [ "$_waited" -lt 15 ]; do
+        if sv_published; then
+            sv_probe_stack && return 0
+            sleep 1
+        else
+            for sv_part in 1 2 3 4 5; do
+                sleep 0.2 || { sleep 1; break; }
+                if sv_published; then
+                    sv_probe_stack && return 0
+                    sleep 1
+                    break
+                fi
+            done
+        fi
+        _waited=$((_waited+1))
+    done
+    sv_elapsed "$sv_started" 15
+}
 
 # The five local validations are independent. If the stock function wants
 # to activate, fetch or repair even one list, leave ALL writes to the original
@@ -1567,9 +1690,27 @@ sv_lists_unchanged() (
     done
     [ "$ok" = 1 ] && [ "$count" = 5 ]
 )
+
+# Only read local lists while waiting for connectivity. If the check ends
+# before the route is ready, repeat it afterwards. Fetches, repairs and
+# activation always run sequentially after connectivity and after the join.
+sv_prepare_connected() {
+    (
+        sv_lists_unchanged || exit 1
+        [ -f "$SV_RESTART_DIR/online" ] || exit 2
+    ) &
+    sv_check=$!
+    wait_for_internet
+    : > "$SV_RESTART_DIR/online" || { wait "$sv_check" || :; return 1; }
+    sv_mark_restart
+    wait "$sv_check" && return 0
+    sv_check_rc=$?
+    if [ "$sv_check_rc" = 2 ]; then sv_lists_unchanged && return 0; fi
+    sv_prepare_lists
+}
 # SV_RESTART_END
 
-restart_runner_hash=5bcb6d4d44604e2d8460cbaa5de41dbea16b39ea6ae90355e6d77e5cb6138255
+restart_runner_hash=589bffe354d0d04ae7600773bbd25bd41c18e609b02272b621da75b28e877845
 prepare_restart_runner() (
     [ "$(version_code "$MOD")" = 74 ] && sv_pins && grep -qx 'version=v74-sv[12]' "$MOD/module.prop" || exit 1
     for part in "$MOD" "$MOD/system" "$MOD/system/bin" "$CLI" "$MOD/zapret" "$MOD/dnscrypt" \
@@ -1582,7 +1723,9 @@ prepare_restart_runner() (
         [ "$(file_hash "$MOD/sv-lists.sh")" = a77ce5c60ace40ab0a3a2395b235d1709b76aa300de4190d138448acee746279 ] &&
         [ "$(file_hash "$MOD/zapret/zapret.sh")" = "$sv_live" ] &&
         [ "$(file_hash "$MOD/dnscrypt/dnscrypt.sh")" = a3b8ba4b91b571159c556cc9c33de4bdfad72ef762359515bd0b222c0c367c5c ] || exit 1
-    LC_ALL=C awk '
+    sv2=0
+    [ "$sv_restart_pin" = "$restart_runner_hash" ] || sv2=1
+    LC_ALL=C awk -v sv2="$sv2" '
         FILENAME==ARGV[1] {
             if ($0=="# SV_RESTART_BEGIN") copy=1
             if ($0=="# SV_RESTART_END") copy=0
@@ -1591,18 +1734,36 @@ prepare_restart_runner() (
         }
         FILENAME==ARGV[2] {
             if ($0=="sv_snapshot() {") { copy=1; sub(/^sv_snapshot/, "sv_serial_snapshot") }
+            if ($0=="sv_drain() (") copy=2
+            if ($0=="stop_module_service() {" && sv2) copy=3
+            if (copy==2 && $0=="        for item in $list; do sv_signal TERM \"$item\"; done") {
+                serial=serial "        sv_request_stop $list\n        if ! sv_poll_stop $list; then\n"
+                next
+            }
+            if (copy==2 && $0=="        done") { serial=serial "        done\n        fi\n"; next }
+            # On sv2 the original guard checks every pending state file.
+            # Skip nine empty restore calls only if the guard is already clear.
+            if (copy==3 && $0=="    restore_dnscrypt_runtime_tweaks")
+                serial=serial "    if ! sv_rollback_done 2>/dev/null; then\n"
             if (copy) serial=serial $0 "\n"
-            if ($0=="}") copy=0
+            if (copy==3 && $0=="    restore_optional_network_tweaks")
+                serial=serial "    fi\n"
+            if ($0=="}" || $0==")") copy=0
             next
         }
         FNR==26 { printf "%s%s",serial,helpers }
-        FNR==613 { print "    sv_mark_restart"; print "    sv_lists_unchanged || sv_prepare_lists || return 1"; next }
+        FNR==612 { print "    sv_prepare_connected || return 1"; next }
+        FNR==613 { next }
         FNR==638 { print "    sv_mark_restart" }
         FNR==644 { print "    if ! sv_search_roles vacant runner resolver engine dns; then" }
         FNR==647 { print; print "    fi"; next }
         FNR==669 { print "    sv_mark_restart" }
+        FNR==673 { print "    if ! sv_wait_stack; then" }
+        FNR==678 { print; print "    fi"; next }
         FNR==708 { print; print "    sv_mark_restart"; next }
-        FNR==710 { print "    sv_mark_restart"; print; print "    sv_rc=$?; sv_mark_restart; return \"$sv_rc\""; next }
+        FNR==710 {
+            if (sv2) print "    printf \"%s %s %s %s\\n\" \"$sv_a\" \"$sv_b\" \"$sv_c\" \"$sv_d\" > \"$SV_RESTART_DIR/stop\" || :"
+            print "    sv_mark_restart"; print; print "    sv_rc=$?; sv_mark_restart; return \"$sv_rc\""; next }
         { print }
     ' "$0" "$MOD/sv-process.sh" "$CLI" > "$1" || exit 1
     [ "$(file_hash "$1")" = "$sv_restart_pin" ] && "$SHELL_BIN" -n "$1"
@@ -1610,14 +1771,24 @@ prepare_restart_runner() (
 
 video_trial_start() (
     if [ "$1" != restart ]; then video_cli "$1"; exit $?; fi
-    SV_RESTART_DIR=$(mktemp -d "$BASE/.trial.XXXXXX") || { video_cli "$1"; exit $?; }
+    # Direct, user-initiated changes retain the CLI streams. A failed
+    # restart never triggers a second attempt on a partially running stack.
+    sv_stock() {
+        if [ "$2" = direct ]; then "$SHELL_BIN" "$CLI" restart
+        else video_cli restart; fi
+    }
+    SV_RESTART_DIR=$(mktemp -d "$BASE/.trial.XXXXXX") || { sv_stock "$@"; exit $?; }
     trap 'rm -rf "$SV_RESTART_DIR"' EXIT
     if ! prepare_restart_runner "$SV_RESTART_DIR/restart.sh"; then
-        video_cli "$1"; exit $?
+        sv_stock "$@"; exit $?
     fi
     export SV_RESTART_DIR
     CLI="$SV_RESTART_DIR/restart.sh"
+    if [ "$2" = direct ]; then "$SHELL_BIN" "$CLI" restart; exit $?; fi
     video_cli restart || exit 1
+    if [ -s "$SV_RESTART_DIR/stop" ] && read -r stamps < "$SV_RESTART_DIR/stop"; then
+        field VIDEO_STOP "$stamps"
+    fi
     if [ -s "$SV_RESTART_DIR/clock" ]; then
         awk 'NF==1 { stamps=stamps " " $1 } END { if (NR==6) print "@@VIDEO_RESTART" stamps }' "$SV_RESTART_DIR/clock"
     fi
@@ -1756,7 +1927,7 @@ video_transition() {
               fi
               if [ "$ok" = 1 ]; then field VIDEO ready; else field VIDEO no_service; fi ) ;;
         commit)
-            video_select "$wanted" && video_cli "$run" &&
+            video_select "$wanted" && video_trial_start "$run" &&
                 confirm_live "$wanted" && [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] ||
                 fail 'Не удалось включить победителя видеотеста.'
             field VIDEO committed ;;
@@ -1770,7 +1941,7 @@ video_transition() {
             field VIDEO restored ;;
     esac
 }
-# Direct command path used by 1.2.13. In particular, re-applying the
+# As in 1.2.13, re-applying the
 # already selected name still restarts the live service. Keep the module's
 # normal stdin/stdout/stderr here. The trial protocol is separate.
 apply_direct() {
@@ -1779,7 +1950,7 @@ apply_direct() {
     fi
     [ "$(value "$MOD/config/current-strategy")" = "$selected" ] || return 1
     if [ "$before" = stopped ]; then "$SHELL_BIN" "$CLI" start
-    else "$SHELL_BIN" "$CLI" restart; fi
+    else video_trial_start restart direct; fi
 }
 [ "$(id -u)" = 0 ] || fail 'Нет root-доступа. Разрешите SV Pocket права суперпользователя в Magisk.'
 case "${1:-}" in

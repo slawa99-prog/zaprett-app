@@ -22,8 +22,11 @@ internal fun videoTimings(output: String): String? {
         else -> ""
     }
     val detail = timingIntervals(output, "@@VIDEO_RESTART ", 6)?.let { t ->
-        " · параллельная подготовка · остановка ${t[0]} мс, сеть и настройки ${t[1]} мс, " +
-            "списки ${t[2]} мс, запуск служб ${t[3]} мс, готовность ${t[4]} мс"
+        val stop = timingIntervals(output, "@@VIDEO_STOP ", 4)
+            ?.takeIf { it.sum() <= t[0] + 1 }
+            ?.let { " (процессы ${it[0]}, правила ${it[1]}, настройки ${it[2]} мс)" }.orEmpty()
+        " · параллельная подготовка · остановка ${t[0]} мс$stop, сеть и настройки ${t[1]} мс, " +
+            "списки после ожидания сети ${t[2]} мс, запуск служб ${t[3]} мс, готовность ${t[4]} мс"
     }.orEmpty()
     return "Подготовка ${times[0]} мс, выбор ${times[1]} мс, запуск и проверка ${times[2]} мс, возврат выбора ${times[3]} мс$selector$detail"
 }

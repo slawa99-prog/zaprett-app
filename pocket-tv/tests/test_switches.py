@@ -18,10 +18,11 @@ def checks(network, restart, rounds):
     layout = network[network.index('        sv_install_layout() {'):network.index('        sv_net_setup\n',network.index('        sv_install_layout() {'))]
     assert 'append_unique_rule ' not in layout and layout.count('sv_net_append ') == 4
     roles = restart[restart.index('sv_serial_snapshot() {'):restart.index('\nensure_default_config\n')]
-    assert 'sv_search_roles vacant' in restart and 'sv_lists_unchanged || sv_prepare_lists' in restart
+    assert 'sv_search_roles vacant' in restart and 'sv_prepare_connected || return 1' in restart
     assert 'sv_net_term "$_nfqws_pid"' in network and 'cleanup_test_runtime || return 1' in network
     assert 'sleep 2\n        if ! pid_is_running' in network
     roles = roles.replace('/proc/sys/kernel/random/boot_id', 'test-boot')
+    roles = roles.replace('/proc/$st_pid', 'task/$st_pid').replace('/proc/uptime', 'uptime')
     return helpers + layout + roles + f'\nrounds={rounds}\n' + MOCK
 
 
@@ -132,18 +133,120 @@ awk '/^TERM/{term++} /^wait/{if (kill) b+=$2; else a+=$2} /^KILL/{kill++}
      END{exit !(term==1 && kill==1 && a==3 && b==2)}' waits || exit 27
 
 SV_RESTART_DIR=$PWD
-sv_members() { echo "$1:123:41"; [ "$1" != "$bad" ]; }
-sv_has() { [ "$1" != "$unknown" ] || return 2; [ "$1" = "$busy" ]; }
+RUN_DIR=$PWD
+ZAPRET_PID_FILE=$PWD/runner.pid
+NFQWS_PID_FILE=$PWD/engine.pid
+DNSCRYPT_SUP_PID_FILE=$PWD/resolver.pid
+DNSCRYPT_PID_FILE=$PWD/dns.pid
+echo '20.00 0' > uptime
+sv_named() {
+    [ "$1" != "$bad" ] || return 2
+    [ "$1" = "$busy" ] || [ "$busy" = all ] || return 1
+    printf '123\n123\nbad\n0\n456\n'
+}
+sv_role() { [ "$1" = 123 ] && echo 41; }
+sv_members() { echo "$1:123:41"; }
+busy=all
+echo 123 > "$ZAPRET_PID_FILE"
 [ "$(sv_snapshot all)" = "$(sv_serial_snapshot all)" ] || exit 30
 [ "$(sv_snapshot partial)" = "$(sv_serial_snapshot partial)" ] || exit 31
-sv_search_roles vacant runner resolver engine dns || exit 32
+busy=
+sv_search_roles vacant runner resolver engine dns && exit 32
+echo 456 > "$ZAPRET_PID_FILE"
+sv_search_roles vacant runner resolver engine dns || exit 33
 busy=dns
-sv_search_roles vacant runner resolver engine dns && exit 33
-busy=; unknown=engine
 sv_search_roles vacant runner resolver engine dns && exit 34
-bad=resolver
+busy=; bad=resolver
 sv_search_roles scan runner resolver engine dns && exit 35
-[ "$(sv_snapshot all)" = "$(sv_serial_snapshot all)" ] || exit 36
+sv_search_roles vacant runner resolver engine dns && exit 36
+[ "$(sv_snapshot all)" = "$(sv_serial_snapshot all)" ] || exit 37
+bad=
+
+# Reused, zombie and missing PIDs can end passive waiting. They are never
+# the basis of a signal. Even late arrivals are found by the next snapshot.
+(
+    mkdir -p task/123
+    fake_stat() {
+        printf '123 (one ) two) %s 45 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 %s 21\n' "$1" "$2" > task/123/stat
+    }
+    fake_stat S 41
+    sv_still_here runner:123:41 || exit 61
+    sv_still_here runner:123:40 && exit 62
+    fake_stat Z 41
+    sv_still_here runner:123:41 && exit 63
+    : > task/123/stat
+    sv_still_here runner:123:41 || exit 64
+    fake_stat S 41
+    sleep() { echo "$1" >> pauses; fake_stat S 42; }
+    sv_poll_stop runner:123:41 || exit 65
+    [ "$(cat pauses)" = 0.1 ] || exit 66
+    fake_stat S 41
+    sleep() { return 1; }
+    sv_poll_stop runner:123:41 && exit 67
+    : > pauses
+    sleep() { echo "$1" >> pauses; }
+    sv_poll_stop runner:123:41 && exit 68
+    [ "$(wc -l < pauses)" -eq 50 ] || exit 69
+    sv_elapsed 15.01 5 && exit 70
+    sv_elapsed 15.00 5 || exit 71
+    sv_elapsed 14.99 5 || exit 72
+    sv_signal() {
+        case "$2" in
+            engine:*|dns:*) [ -f sent-runner ] && [ -f sent-resolver ] || echo raced >> ordering ;;
+        esac
+        echo "$1 $2" > "sent-${2%%:*}"
+    }
+    sv_request_stop runner:123:41 resolver:456:33 engine:200:42 dns:300:55
+    [ ! -e ordering ] && [ "$(cat sent-dns)" = "TERM dns:300:55" ] &&
+        [ "$(cat sent-engine)" = "TERM engine:200:42" ] || exit 73
+    sv_snapshot() {
+        case "$(cat pass)" in
+            0) echo 1 > pass; echo runner:123:40 ;;
+            1) echo 2 > pass; echo engine:999:77 ;;
+            2) echo 3 > pass ;;
+            3) echo 4 > pass; [ "$linger" != yes ] || echo dns:999:80 ;;
+        esac
+    }
+    sv_signal() { echo "$1 $2" >> signals; }
+    sv_pid_path() { echo "$PWD/fake-$1"; }
+    echo 0 > pass
+    sv_drain all || exit 74
+    [ "$(cat pass)" = 4 ] && [ "$(cat signals)" = "$(printf 'TERM runner:123:40\nTERM engine:999:77\nKILL engine:999:77')" ] || exit 75
+    echo 0 > pass; linger=yes
+    sv_drain all 2>/dev/null && exit 76
+    exit 0
+) || exit $?
+
+# Publish name and PID files late, then reject a missing DNS process,
+# stale receipt, or bad queue. A probe cannot bypass the full final check.
+(
+    zapret_core_running() { [ "$(cat sv-active)" = wanted ] && [ "$queue" = good ]; }
+    dnscrypt_supervisor_is_running() { return 0; }
+    dnscrypt_is_running() { [ "$dns" = up ]; }
+    queue=good; dns=up
+    steps=0
+    sleep() {
+        steps=$((steps+1))
+        if [ "$steps" = 3 ]; then
+            echo wanted > sv-active
+            for file in "$ZAPRET_PID_FILE" "$NFQWS_PID_FILE" "$DNSCRYPT_SUP_PID_FILE" "$DNSCRYPT_PID_FILE"; do echo 123 > "$file"; done
+        fi
+    }
+    sv_wait_stack && [ "$steps" = 3 ] || exit 77
+    dns=down; steps=0
+    sv_wait_stack && exit 78
+    [ "$steps" = 15 ] || exit 79
+    dns=up; queue=bad
+    sv_probe_stack && exit 80
+    queue=good; echo stale > sv-active
+    sv_probe_stack && exit 81
+    rm -f sv-active
+    sleep() { return 1; }
+    sv_wait_stack && exit 82
+    exit 0
+) || exit $?
+echo "Restart verified: ordering, PID reuse, grace, late worker, slow launch, stale receipt, DNS, queue and fallback"
+
 
 # Only the read-only, unchanged case is eligible for parallel list validation.
 SERVICE_DIR=$PWD
@@ -170,6 +273,33 @@ rm "$pool/names/ready"
 sv_lists_unchanged || exit 45
 : > "$pool/ips/local"
 sv_lists_unchanged && exit 46
+# Synchronize a list check that completes before the connectivity wait.
+# The stale local result must be discarded. Repair is allowed only after
+# the network wait and the background reader have both finished.
+(
+    rm -f online preflight repaired
+    sv_lists_unchanged() {
+        if [ -f online ]; then echo twice >> preflight; return 1; fi
+        echo once > preflight
+        return 0
+    }
+    wait_for_internet() {
+        wait "$sv_check"; saved_rc=$?
+        (exit "$saved_rc") &
+        sv_check=$!
+        echo ready > connected
+    }
+    sv_prepare_lists() { [ -f connected ] && [ -f online ] && echo repaired > repaired; }
+    sv_prepare_connected || exit 83
+    [ "$(cat preflight)" = "$(printf 'once\ntwice')" ] && [ -s repaired ] || exit 84
+    rm -f preflight repaired connected online
+    wait_for_internet() { echo ready > connected; }
+    sv_lists_unchanged() { echo finished > preflight; return 1; }
+    sv_prepare_lists() { [ -s preflight ] && [ -f connected ] && [ -f online ] && echo repaired > repaired; return 1; }
+    sv_prepare_connected && exit 85
+    [ -s repaired ] || exit 86
+) || exit $?
+
 echo "Changed inputs, incomplete snapshots, PID reuse, stop deadlines, role errors, stale lists OK"
 '''
 
@@ -200,7 +330,14 @@ def verify(fixture):
             part.write_bytes(data)
         stock = (mod / CLI).read_text()
         assert result[1].count('sv_mark_restart') == 7
-        assert stock[stock.index('    # Poll for readiness'):stock.index('restart_service()')] in result[1]
+        # Exact stock slow path and both final checks stay mandatory.
+        poll = stock[stock.index('    _waited=0'):stock.index('    done',stock.index('    _waited=0'))+8]
+        assert poll in result[1] and 'if ! sv_wait_stack; then' in result[1]
+        final = stock[stock.index('    if module_stack_is_running;',stock.index('    # Poll for readiness')):stock.index('restart_service()')]
+        assert final in result[1]
+        proc = (mod / 'sv-process.sh').read_text()
+        assert proc[proc.index('    left=$(sv_snapshot'):proc.index('stop_module_service() {')] in result[1]
+        assert 'sv_signal()' not in result[1] and 'sv_role()' not in result[1]
         (root / 'checks.sh').write_text(checks(*result, 300))
         subprocess.run(['/bin/sh', 'checks.sh'], cwd=root, check=True, timeout=90)
 

@@ -24,7 +24,8 @@ YOUTUBE = ['https://www.youtube.com', 'https://youtu.be', 'https://i.ytimg.com',
 
 def prepare(archive, patch, mod):
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == ARCHIVE_HASH
-    assert hashlib.sha256(patch.read_bytes()).hexdigest() == PATCH_HASH
+    assert hashlib.sha256(patch.read_bytes()).hexdigest() in (PATCH_HASH,
+        'c4714d41e326f52b64e8a79b78ca55ea64c823cad0c8cf68a9fdd34780af4c0d')
     with zipfile.ZipFile(archive) as z:
         for name in ['module.prop', 'common.sh', 'customize.sh', 'dnscrypt/dnscrypt.sh',
                      'service.sh', 'uninstall.sh', 'zapret/zapret.sh', CLI]:
@@ -56,7 +57,7 @@ def generate(mod):
         if target == gen:
             changed = data.replace(b'sv_jobs_ok=1', b'sv_jobs_ok=9')
         elif target.name == 'module.prop':
-            changed = data.replace(b'v74-sv1', b'v74-other')
+            changed = data.replace(b'v74-sv1', b'v74-other').replace(b'v74-sv2', b'v74-other')
         else:
             changed = data + b'\n'
         assert data != changed
@@ -108,7 +109,7 @@ simulate() {
         2) echo 'curl: (60) SSL certificate problem'; return 60 ;;
         3) echo 'curl: (4) unsupported protocol'; return 4 ;;
         4) echo 'curl: (7) refused'; return 7 ;;
-        5) echo 403 ;;
+        5) echo 302 ;;
         *) echo 200 ;;
     esac
 }
@@ -119,6 +120,12 @@ TEST_RESULT_DIR=$PWD
 DPI_HOSTS=
 DPI_CHECKS=
 sv_net_live() { checks=$((checks+1)); [ "$MODE" != dead ] || [ "$checks" = 1 ]; }
+# Only isolate kernel dependencies here. Exercise complete retry paths in test_verified.py.
+sv_scope=all
+sv_rules_visible() { :; }
+sv_baseline() { :; }
+sv_traffic() { :; }
+sv_repeat_needed() { return 1; }
 pid_is_running() { return 1; }
 cleanup_zapret_firewall() { :; }
 cleanup_test_runtime() { echo cleanup; }

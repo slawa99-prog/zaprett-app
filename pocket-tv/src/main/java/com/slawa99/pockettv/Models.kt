@@ -20,7 +20,7 @@ data class ProbeResult(
     val total get() = httpTotal + tls12Total + tls13Total
     val fraction get() = if (status == "OK" && total > 0) ok.toDouble() / total else -1.0
     val percent get() = if (fraction >= 0) (fraction * 100).toInt() else 0
-    fun description(): String = if (status == "SKIP") "Пропущена: движок или конфигурация недоступны"
+    fun description(): String = if (status == "SKIP") "Без оценки · работу стратегии подтвердить не удалось"
         else if (total == 0) "Нет поддерживаемых проверок — результат неизвестен"
         else "Сетевые проверки: $ok из $total ($percent%)  ·  HTTP $httpOk/$httpTotal  ·  TLS 1.2 $tls12Ok/$tls12Total  ·  TLS 1.3 $tls13Ok/$tls13Total"
 }

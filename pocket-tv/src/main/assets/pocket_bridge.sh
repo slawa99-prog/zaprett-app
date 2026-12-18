@@ -141,6 +141,14 @@ catalog_id() {
     directory="$(catalog_directory)"
     set --
     for f in "$directory/"*.sh; do [ ! -f "$f" ] || set -- "$@" "$f"; done
+    # Include the lists and settings controlling the measured path on SV.
+    # Do not touch the 71/72 fingerprint or execute module code to read it.
+    if grep -qx 'version=v7[34]-sv[12]' "$MOD/module.prop"; then
+        for f in "$MOD/config/interface-only" "$MOD/config/ipset-filter" "$MOD/config/quic-block" \
+                 "$MOD/list/"*.txt "$MOD/dnscrypt/cloaking-rules.txt" "$MOD/dnscrypt/blocked-names.txt"; do
+            [ ! -f "$f" ] || [ -L "$f" ] || set -- "$@" "$f"
+        done
+    fi
     # Stock and SV editions of v73/v74 share a version code and profiles but have different
     # testers. Keep the old 71/72 fingerprint; never rank results from another edition.
     { awk '/^versionCode=/{v=substr($0,13); print v} /^version=/{label=$0}
@@ -375,7 +383,7 @@ tv_owned() {
 }
 tv_tcp_state() (
     [ -d "$MOD/config" ] && [ ! -L "$MOD/config" ] && [ ! -L "$TV_FILE" ] &&
-        grep -q '^version=v74-sv1[[:space:]]*$' "$MOD/module.prop" &&
+        grep -q '^version=v74-sv[12][[:space:]]*$' "$MOD/module.prop" &&
         [ "$(version_code "$MOD")" = 74 ] || { echo unknown; exit; }
     if tv_owned; then echo on; exit; fi
     if [ -e "$TV_FILE" ] && ! tv_disabled "$TV_FILE"; then echo external; exit; fi
@@ -537,7 +545,7 @@ tv_block_count() {
 tv_evidence() (
     exec 2>/dev/null
     require_module
-    grep -q '^version=v74-sv1[[:space:]]*$' "$MOD/module.prop" || exit 1
+    grep -q '^version=v74-sv[12][[:space:]]*$' "$MOD/module.prop" || exit 1
     case "$1" in ''|*[!0-9]*) exit 1 ;; esac
     [ "${#1}" = 13 ] || exit 1
     since=$(printf '%s' "$1" | cut -c1-10)
@@ -622,12 +630,17 @@ tv_evidence() (
 tv_net_report() (
     exec 2>/dev/null
     set -f
-    [ -f "$MOD/module.prop" ] && grep -q '^version=v74-sv1[[:space:]]*$' "$MOD/module.prop" || exit 0
-    printf '\n=== TV network (local, v74-sv1) ===\n'
+    [ -f "$MOD/module.prop" ] && grep -q '^version=v74-sv[12][[:space:]]*$' "$MOD/module.prop" || exit 0
+    printf '\n=== TV network (local, %s) ===\n' "$(sed -n 's/^version=\(v74-sv[12]\)$/\1/p' "$MOD/module.prop")"
     command -v timeout >/dev/null || { echo 'snapshot unavailable'; exit 0; }
     # DNSCrypt may be restarting while its redirect is still installed.
     # A listening socket alone does not prove that the upstream responds.
     d="$MOD/.service"
+    if [ -f "$d/sv-stop-times" ] && [ ! -L "$d/sv-stop-times" ]; then
+        awk 'NR==1 && NF==4 && $1<=$2 && $2<=$3 && $3<=$4 {
+          printf "Stop (s): processes %.2f rules %.2f settings %.2f\n",$2-$1,$3-$2,$4-$3
+        }' "$d/sv-stop-times"
+    fi
     dns=unconfirmed
     if [ -f "$d/dnscrypt.pid" ] && [ ! -L "$d/dnscrypt.pid" ]; then
         read -r p rest < "$d/dnscrypt.pid" || :
@@ -905,9 +918,140 @@ complete_results() {
         END { exit (bad || !seen || remaining != 0) }
     ' "$SESSION/names" "$SESSION/test.log"
 }
-# Verified v73-sv1 and v74-sv1 have the same test CLI. Only the private
+# Pinned v73 and v74 SV editions. Only the private
 # per-session copy calls these helpers. The installed CLI stays untouched.
 # SV_NET_HELPERS_BEGIN
+# Shared by the native v74-sv2 CLI and the isolated app tester.
+# A CDN index may refuse HEAD even when its files are accessible.
+sv_http_ok() {
+    case "$2" in
+        [23][0-9][0-9]) return 0 ;;
+        403|404) case "${1%/}" in
+            https://i.ytimg.com|https://redirector.googlevideo.com|https://cdn.discordapp.com|https://gateway.discord.gg|https://updates.discord.com) return 0;;
+        esac ;;
+    esac
+    return 1
+}
+sv_test_profile() {
+    sv_interfaces=
+    if [ -s "$INTERFACE_ONLY_FILE" ]; then
+        sv_interfaces=$(tr ',\n' '  ' < "$INTERFACE_ONLY_FILE") || return 1
+        case "$sv_interfaces" in *[!A-Za-z0-9_.\ -]*) return 1;; esac
+    fi
+    [ -n "$config" ] || return 1
+    apply_wssize_profile
+    if [ "$ZAPRET" != 2 ]; then
+        config=$(printf '%s\n' "$config" | sed -e 's/ --dpi-desync-any-protocol=1 --dpi-desync-fake-quic=/ --dpi-desync-fake-quic=/g' -e 's/ --dpi-desync-fake-quic=/ --dpi-desync-any-protocol=1 --dpi-desync-fake-quic=/g') || return 1
+    fi
+    [ -n "$config" ]
+}
+sv_test_append() {
+    sv_ifdir=-o; [ "$3" != "$CHAIN_ZAPRET_PRE" ] || sv_ifdir=-i
+    case "$7" in
+        *-*) sv_port="${7%-*}:${7#*-}" ;;
+        *) sv_port="$7" ;;
+    esac
+    sv_saved_tool=$1; sv_chain=$3; sv_proto=$5; sv_side=$6
+    shift 7
+    if [ -z "$sv_interfaces" ]; then
+        append_unique_rule "$sv_saved_tool" mangle "$sv_chain" -p "$sv_proto" "$sv_side" "$sv_port" "$@"
+        return
+    fi
+    sv_add_rc=0
+    for sv_iface in $sv_interfaces; do
+        append_unique_rule "$sv_saved_tool" mangle "$sv_chain" -p "$sv_proto" "$sv_side" "$sv_port" "$sv_ifdir" "$sv_iface" "$@" || sv_add_rc=1
+    done
+    return "$sv_add_rc"
+}
+# Read only packet-filter state. Check both directions, chain jumps, TCP 443
+# and queue number. A process, a matching rule count or a rule for another
+# queue alone are insufficient evidence.
+sv_rules_match() {
+    LC_ALL=C awk -v pre="$CHAIN_ZAPRET_PRE" -v post="$CHAIN_ZAPRET_POST" '
+        $1=="-A" && $2=="PREROUTING" && $3=="-j" && $4==pre && NF==4 {a++}
+        $1=="-A" && $2=="POSTROUTING" && $3=="-j" && $4==post && NF==4 {b++}
+        $1=="-A" && ($2==pre || $2==post) {
+            queue=target=proto=port=side=""
+            for(i=3;i<NF;i++) {
+                if($i=="-p") proto=$(i+1)
+                if($i=="-j") target=$(i+1)
+                if($i=="--queue-num") queue=$(i+1)
+                if($i~/^--[ds]ports?$/){side=substr($i,3,1);port=$(i+1)}
+            }
+            if(target=="NFQUEUE" && queue=="200" && proto=="tcp" && port~/(^|,)443(,|$)/) {
+                if($2==pre && side=="s") x++
+                if($2==post && side=="d") y++
+            }
+        }
+        END {exit !(a==1 && b==1 && x>0 && y>0)}'
+}
+sv_rules_visible() (
+    for family in iptables ip6tables; do
+        if [ "$family" = ip6tables ] && [ "${HAS_IP6_NFQUEUE:-0}" != 1 ]; then continue; fi
+        data=$("$family" $IPT_LOCK_WAIT -t mangle -S 2>/dev/null) || exit 1
+        printf '%s\n' "$data" | sv_rules_match || exit 1
+    done
+)
+sv_read_queue() {
+    sv_peer=; sv_seq=; sv_drops=
+    while read -r sv_q sv_client sv_pending sv_mode sv_len sv_kdrop sv_udrop sv_counter sv_rest; do
+        [ "$sv_q" = 200 ] || continue
+        case "$sv_client:$sv_kdrop:$sv_udrop:$sv_counter" in *[!0-9:]*|:*|*::*|*:|0:*) return 1;; esac
+        sv_peer=$sv_client; sv_seq=$sv_counter; sv_drops="$sv_kdrop/$sv_udrop"; return 0
+    done 2>/dev/null < /proc/net/netfilter/nfnetlink_queue
+    return 1
+}
+# Some Android kernels hide procfs counters. On those kernels only, check
+# packet counts on this module's outgoing TCP 443 rules. Never mask a
+# visible missing queue, a peer change or a drop with this fallback.
+sv_rule_count() (
+    data=$(iptables $IPT_LOCK_WAIT -t mangle -v -S 2>/dev/null) || exit 1
+    if [ "$HAS_IP6_NFQUEUE" = 1 ]; then
+        v6=$(ip6tables $IPT_LOCK_WAIT -t mangle -v -S 2>/dev/null) || exit 1
+        data="$data
+$v6"
+    fi
+    printf '%s\n' "$data" | LC_ALL=C awk -v post="$CHAIN_ZAPRET_POST" '
+        $1=="-A" || $2=="-A" {
+            n=-1; c=p=t=q=d=""
+            if ($1 ~ /^\[[0-9]+:[0-9]+\]$/) n=substr($1,2)+0
+            for(i=1;i<NF;i++) {
+                if ($i=="-A") c=$(i+1)
+                if ($i=="-p") p=$(i+1)
+                if ($i=="-j") t=$(i+1)
+                if ($i=="--queue-num") q=$(i+1)
+                if ($i~/^--dports?$/) d=$(i+1)
+                if ($i=="-c" && $(i+1)~/^[0-9]+$/) n=$(i+1)
+            }
+            if (c==post && p=="tcp" && t=="NFQUEUE" && q=="200" && d~/(^|,)443(,|$)/ && n>=0) { ok++; sum+=n }
+        }
+        END {if(!ok) exit 1; printf "%.0f\n",sum}'
+)
+sv_baseline() {
+    sv_source=queue
+    if [ ! -r /proc/net/netfilter/nfnetlink_queue ]; then
+        sv_source=rules
+        sv_old_count=$(sv_rule_count)
+        return
+    fi
+    sv_read_queue || return 1
+    sv_old_peer=$sv_peer; sv_old_seq=$sv_seq; sv_old_drops=$sv_drops
+}
+sv_traffic() {
+    if [ "$sv_source" = rules ]; then
+        sv_count=$(sv_rule_count) && [ "$sv_count" -gt "$sv_old_count" ]
+        return
+    fi
+    sv_read_queue && [ "$sv_peer" = "$sv_old_peer" ] && [ "$sv_drops" = "$sv_old_drops" ] && [ "$sv_seq" != "$sv_old_seq" ]
+}
+apply_wssize_profile() {
+    [ "${ZAPRET:-1}" = "2" ] && return 0
+    _wsfile="$MODPATH/list/ipset-wssize-user.txt"
+    grep -qE '^[[:space:]]*[0-9a-fA-F]' "$_wsfile" 2>/dev/null || return 0
+    config="--filter-tcp=80,443 --ipset=$_wsfile --wssize=1:6 --dpi-desync=multidisorder --dpi-desync-split-pos=1,midsld --dpi-desync-fooling=md5sig --dpi-desync-repeats=6 --new $config"
+    echo "- wssize profile prepended for IPs in $(basename "$_wsfile")"
+}
+
 sv_net_clock() {
     sv_now=
     if [ -r /proc/uptime ]; then read -r sv_now sv_unused < /proc/uptime || sv_now=; fi
@@ -952,6 +1096,78 @@ sv_net_collect() {
     sv_net_read 12 || return 1; _probe_12=$sv_status
     sv_net_read 13 || return 1; _probe_13=$sv_status
 }
+# Pair sibling profiles before starting the engines. Adjacent runs have a
+# separate engine and counters, and no score is copied between profiles.
+sv_pair_order() {
+    LC_ALL=C awk '
+        NF { names[++n]=$0; have[$0]=1 }
+        END {
+            for(i=1;i<=n;i++) {
+                k=names[i]; root=k; sub(/_z2$/,"",root)
+                if(have[root] && have[root "_z2"]) {
+                    if(!seen[root]++) {print root; print root "_z2"}
+                } else print k
+            }
+        }'
+}
+sv_batch_stats() {
+    sv_good=0; sv_link=0; sv_transient=0; sv_limited=0; sv_codes=
+    sv_i=1
+    while [ "$sv_i" -le "$SV_NET_HOSTS" ]; do
+        sv_net_collect "$sv_i" || return 1
+        for sv_one in "$_probe_http" "$_probe_12" "$_probe_13"; do
+            case "$sv_one" in OK@*) sv_good=$((sv_good+1));; esac
+            case "$sv_one" in
+                *@429) sv_limited=1 ;;
+                ERR@5??|ERR@|ERR@000) sv_transient=1 ;;
+            esac
+            sv_code=${sv_one#*@}
+            case "$sv_code" in
+                [1-5][0-9][0-9]) sv_link=$((sv_link+1));;
+                *) sv_code=-;;
+            esac
+            sv_codes="$sv_codes $sv_code"
+        done
+        sv_i=$((sv_i+1))
+    done
+    sv_total=$((SV_NET_HOSTS*3))
+    printf 'SV_HTTP link=%s/%s score=%s/%s source=%s codes:%s\n' "$sv_link" "$sv_total" "$sv_good" "$sv_total" "$sv_source" "$sv_codes"
+}
+sv_repeat_needed() {
+    [ "$sv_limited" = 0 ] && { [ "$sv_good" = 0 ] ||
+        [ "$sv_good" = "$((sv_total-1))" ] || [ "$sv_transient" = 1 ]; }
+}
+sv_verified_measure() {
+    sv_attempt=1
+    while :; do
+        sv_net_live || return 2
+        if [ -n "$sv_scope" ] && sv_rules_visible && sv_baseline; then
+            sv_net_measure && sv_batch_stats || return 1
+            sv_net_live || return 2
+            if sv_traffic && sv_rules_visible; then
+                if [ "$sv_attempt" = 2 ] || ! sv_repeat_needed; then return 0; fi
+                echo "SV_RETRY response $sv_good/$sv_total"
+                sv_attempt=2
+                continue
+            fi
+        fi
+        if [ "$sv_attempt" = 2 ]; then return 2; fi
+        echo 'SV_RETRY rules or queue'
+        sv_attempt=2
+        sv_net_clear
+        ensure_zapret_firewall_base 2>/dev/null
+        sv_net_setup
+    done
+}
+sv_unmeasured() {
+    if [ -n "$_nfqws_pid" ]; then
+        sv_net_term "$_nfqws_pid" "$_nfqws_tick" engine || return 1
+    fi
+    _nfqws_pid=; _nfqws_tick=
+    sv_net_clear
+    echo "! SV: unconfirmed network path"
+    echo "@@RESULT SKIP 0 0 0 0 0 0 $strategy_name"
+}
 sv_net_invalid() {
     echo "! SV: incomplete network measurement"
     cleanup_test_runtime
@@ -994,6 +1210,10 @@ sv_net_tables() (
         count=$((count+1))
     done
     [ "$count" -gt 0 ] || exit 1
+    if [ -n "$sv_interfaces" ]; then
+        set -- $sv_interfaces
+        count=$((count*$#))
+    fi
     sv_net_table iptables "$count" || exit 1
     if [ "$HAS_IP6_NFQUEUE" = 1 ]; then
         sv_net_table ip6tables "$count" || exit 1
@@ -1010,8 +1230,8 @@ sv_net_clear() {
 # range command again on every trial, in order, and rebuild if support changes.
 sv_net_append() {
     case "$7" in
-        *-*) if append_unique_rule "$@"; then sv_single_only=0; else sv_all_added=0; fi ;;
-        *) [ "$sv_retry" = 1 ] || append_unique_rule "$@" || { sv_all_added=0; sv_single_only=0; } ;;
+        *-*) if sv_test_append "$@"; then sv_single_only=0; else sv_all_added=0; fi ;;
+        *) [ "$sv_retry" = 1 ] || sv_test_append "$@" || { sv_all_added=0; sv_single_only=0; } ;;
     esac
 }
 sv_net_verified() {
@@ -1025,7 +1245,7 @@ sv_net_verified() {
     fi
 }
 sv_net_setup() {
-    sv_plan="$_tcp_ports|$_udp_ports|$HAS_IP6_NFQUEUE|$_iCBo|$_iCBr|$_i6CBo|$_i6CBr|$_iMark|$_i6Mark"
+    sv_plan="$sv_interfaces|$_tcp_ports|$_udp_ports|$HAS_IP6_NFQUEUE|$_iCBo|$_iCBr|$_i6CBo|$_i6CBr|$_iMark|$_i6Mark"
     sv_reused=0
     if [ -n "$sv_plan_saved" ]; then
         if sv_net_verified; then
@@ -1050,14 +1270,29 @@ sv_net_setup() {
 
 # The line ranges below refer only to the pinned source. Also check the
 # generated hash and shell syntax before we stop the user's service.
-network_runner_hash=b8b6382dfa8451848ee02ba321988a03f60d7160b2c9dafcdb9ef53d47ec51de
-prepare_network_runner() (
+network_runner_hash=03e06d39c453b8699fcf426931453c90d540dd4095b00ac4085deb8c77702610
+sv_pins() {
     case "$(version_code "$MOD"):$(sed -n 's/^version=//p' "$MOD/module.prop")" in
-        73:v73-sv1|74:v74-sv1) ;; *) exit 1;;
+        73:v73-sv1|74:v74-sv1)
+            sv_cli=$trial_cli
+            sv_proc=efd7a4c45a3cd06763e3c4aa04a92d4798b7f74dce83cb7166a3bcb7bf227280
+            sv_live=73388f6bfa594f560c6740bb7c6ef9d7773d890bf947edb5b56006f5704aac47
+            sv_net_pin=$network_runner_hash
+            sv_restart_pin=$restart_runner_hash ;;
+        74:v74-sv2)
+            sv_cli=b5502516932a0dad99b06c6a491a41d0d1fe4cc6099bb5237eb87146cbe58d80
+            sv_proc=df69c93d68520f39135115f0139d378027499858b5ff09fd93f831c4f54f53ba
+            sv_live=9f8bbe8f417372384d03b496b58d2251f57c494a1cb24ff74194fd5683b8b4c4
+            sv_net_pin=0cfce4e807475dea0ffb6661917a01d3b33e0d151df28a87085d8cedd1a962c2
+            sv_restart_pin=8f0359e5e2bbc28627af5856b44b8667f3cc78bd1c101608c9e60708a378ed0d ;;
+        *) return 1 ;;
     esac
+}
+prepare_network_runner() (
+    sv_pins || exit 1
     [ ! -L "$CLI" ] && [ ! -L "$MOD/sv-process.sh" ] &&
-        [ "$(file_hash "$CLI")" = "$trial_cli" ] && [ "$(fast_start_mode)" != unsupported ] &&
-        [ "$(file_hash "$MOD/sv-process.sh")" = efd7a4c45a3cd06763e3c4aa04a92d4798b7f74dce83cb7166a3bcb7bf227280 ] || exit 1
+        [ "$(file_hash "$CLI")" = "$sv_cli" ] && [ "$(fast_start_mode)" != unsupported ] &&
+        [ "$(file_hash "$MOD/sv-process.sh")" = "$sv_proc" ] || exit 1
     LC_ALL=C awk '
         NR==FNR {
             if ($0=="# SV_NET_HELPERS_BEGIN") copy=1
@@ -1068,27 +1303,29 @@ prepare_network_runner() (
         # The success/detail text is printed only in debug mode. Always
         # classify the unmodified curl response, including unsupported TLS.
         FNR==880 { print "    [ \"$_cp_exit\" -lt 126 ] || return 1"
-                   print "    if [ \"$TEST_DEBUG\" = 1 ]; then"; print; print "    else _cp_detail=; fi"; next }
+                   print "    if [ \"$TEST_DEBUG\" = 1 ]; then"; print; print "    else case \"$_cp_out\" in [0-9][0-9][0-9]) _cp_detail=$_cp_out;; *) _cp_detail=;; esac; fi"; next }
+        FNR==908 { print "    if [ \"$_cp_exit\" -eq 0 ] && sv_http_ok \"$_cp_url\" \"$_cp_out\"; then"; next }
+        FNR==1167 { print "    strategies=$(printf \"%s\\n\" \"$strategies\" | sv_pair_order) || { sv_net_invalid; return 1; }" }
+        FNR==1181 { print "        . \"$strategy_file\" 2>/dev/null && sv_test_profile || config=\"\""; next }
+        FNR>=1182 && FNR<=1184 { next }
+        FNR==1307 { next }
         FNR==915 { printf "%s", helpers; print; print "    sv_measured=0; sv_plan_saved=; sv_tables_saved="; next }
         FNR>=1004 && FNR<=1059 { next } # unrelated third-party diagnostics
         FNR>=1172 && FNR<=1175 { next }
         FNR==1176 { print "        sv_net_clock; sv_begin=$sv_now" }
         FNR==1226 { print "        [ -n \"$sv_plan_saved\" ] || ensure_zapret_firewall_base 2>/dev/null"; next }
         FNR==1256 { print "        sv_install_layout() {" }
-        FNR>=1256 && FNR<=1278 { sub(/append_unique_rule /,"sv_net_append "); print; next }
+        FNR>=1256 && FNR<=1278 { sub(/(append_unique_rule|sv_test_append) /,"sv_net_append "); print; next }
         FNR==1279 { print "        }"; print "        sv_net_setup" }
         FNR==1296 { print "            sv_net_clear"; next }
         FNR==1308 {
             print "        sv_net_clock; sv_begin_http=$sv_now"
-            print "        sv_net_live && sv_net_measure || { sv_net_invalid; return 1; }"
-            print "        if ! sv_net_live; then"
-            print "            pid_is_running \"$_nfqws_pid\" && { sv_net_invalid; return 1; }"
-            print "            echo \"! Engine exited during measurement\""
-            print "            _nfqws_pid=; _nfqws_tick="
-            print "            sv_net_clear"
-            print "            echo \"@@RESULT SKIP 0 0 0 0 0 0 $strategy_name\""
-            print "            continue"
-            print "        fi"
+            print "        sv_verified_measure"
+            print "        case $? in"
+            print "            0) : ;;"
+            print "            2) sv_unmeasured || { sv_net_invalid; return 1; }; continue ;;"
+            print "            *) sv_net_invalid; return 1 ;;"
+            print "        esac"
             print "        sv_net_clock; sv_end_http=$sv_now"
         }
         FNR>=1308 && FNR<=1416 { next }
@@ -1110,10 +1347,24 @@ prepare_network_runner() (
         FNR>=1578 && FNR<=1599 { next }
         { print }
     ' "$0" "$CLI" > "$1" || exit 1
-    [ "$(file_hash "$1")" = "$network_runner_hash" ] && "$SHELL_BIN" -n "$1"
+    [ "$(file_hash "$1")" = "$sv_net_pin" ] && "$SHELL_BIN" -n "$1"
 )
 
 network_summary() {
+    LC_ALL=C awk '
+        /^SV_RETRY / {tries++}
+        /^! SV: unconfirmed network path/ {invalid++}
+        /^@@RESULT OK / && NF==9 && $9~/^[A-Za-z0-9._-]+$/ {
+            ok[$9]=$3+$5+$7; total[$9]=$4+$6+$8
+        }
+        END {
+            printf "Повторно проверено %d · без подтверждения правил или очереди %d\n",tries,invalid
+            for (k in total) {
+                v=k "_z2"
+                if (total[k]>0 && v in total && total[v]==total[k] && ((ok[v]==0 && ok[k]==total[k]) || (ok[k]==0 && ok[v]==total[k])))
+                    printf "Расхождение %s %d/%d · %s %d/%d\n",k,ok[k],total[k],v,ok[v],total[v]
+            }
+        }' "$SESSION/test.log" >> "$SESSION/network.log"
     [ -s "$SV_NET_WORK/times" ] || return 0
     LC_ALL=C awk '
         NF==5 && $1<= $2 && $2 <= $3 && $3 <= $4 { n++; reused+=$5; prep+=$2-$1; probes+=$3-$2; close_time+=$4-$3 }
@@ -1195,6 +1446,12 @@ run_test() {
     esac
     printf '%s\n' "$restore" > "$SESSION/restore"
     printf '%s\n' "$result" > "$SESSION/exit"
+    if [ "$restore" != failed ] && [ ! -f "$SESSION/cancel" ] && [ "$result" = 0 ] &&
+       [ "$(catalog_id)" != "$(value "$SESSION/catalog-id")" ]; then
+        printf 'За время проверки изменились списки или режим сети. Для автовыбора повторите подбор.\n' > "$SESSION/error"
+        write_state failed
+        return
+    fi
     if [ "$restore" = failed ]; then
         printf 'Не удалось подтвердить восстановление обхода. Проверьте состояние в разделе «Помощь».\n' > "$SESSION/error"
         write_state failed
@@ -1204,6 +1461,8 @@ run_test() {
     else
         if grep -q '^! SV: incomplete network measurement' "$SESSION/test.log"; then
             printf 'Не удалось надёжно измерить одну из стратегий. Неполные результаты не участвуют в автовыборе.\n' > "$SESSION/error"
+        elif grep -q '^! SV: unconfirmed network path' "$SESSION/test.log"; then
+            printf 'Не удалось подтвердить работу модуля во время проверки. Оценки сети не выставлены.\n' > "$SESSION/error"
         elif grep -q 'curl not found or not functional' "$SESSION/test.log"; then
             printf 'Не удалось запустить curl для сетевых проверок.\n' > "$SESSION/error"
         elif [ "$result" -eq 0 ]; then
@@ -1217,7 +1476,7 @@ run_test() {
 
 # A video trial changes the live service, not the strategy selected for the next boot.
 # Pocket 71–74 reads the selection when it starts; "strategy" alone does not restart it.
-# Run these helpers only in a verified, private copy of v74-sv1's restart
+# Run these helpers only in a verified, private copy of v74 SV restart
 # command. No script is installed or sourced when reading service status.
 # SV_RESTART_BEGIN
 sv_mark_restart() {
@@ -1302,16 +1561,16 @@ sv_lists_unchanged() (
 
 restart_runner_hash=5bcb6d4d44604e2d8460cbaa5de41dbea16b39ea6ae90355e6d77e5cb6138255
 prepare_restart_runner() (
-    [ "$(version_code "$MOD")" = 74 ] && grep -qx 'version=v74-sv1' "$MOD/module.prop" || exit 1
+    [ "$(version_code "$MOD")" = 74 ] && sv_pins && grep -qx 'version=v74-sv[12]' "$MOD/module.prop" || exit 1
     for part in "$MOD" "$MOD/system" "$MOD/system/bin" "$CLI" "$MOD/zapret" "$MOD/dnscrypt" \
         "$MOD/sv-process.sh" "$MOD/sv-lists.sh" "$MOD/zapret/zapret.sh" "$MOD/dnscrypt/dnscrypt.sh"; do
         [ ! -L "$part" ] || exit 1
     done
     [ "$(fast_start_mode)" != unsupported ] &&
-        [ "$(file_hash "$CLI")" = "$trial_cli" ] &&
-        [ "$(file_hash "$MOD/sv-process.sh")" = efd7a4c45a3cd06763e3c4aa04a92d4798b7f74dce83cb7166a3bcb7bf227280 ] &&
+        [ "$(file_hash "$CLI")" = "$sv_cli" ] &&
+        [ "$(file_hash "$MOD/sv-process.sh")" = "$sv_proc" ] &&
         [ "$(file_hash "$MOD/sv-lists.sh")" = a77ce5c60ace40ab0a3a2395b235d1709b76aa300de4190d138448acee746279 ] &&
-        [ "$(file_hash "$MOD/zapret/zapret.sh")" = 73388f6bfa594f560c6740bb7c6ef9d7773d890bf947edb5b56006f5704aac47 ] &&
+        [ "$(file_hash "$MOD/zapret/zapret.sh")" = "$sv_live" ] &&
         [ "$(file_hash "$MOD/dnscrypt/dnscrypt.sh")" = a3b8ba4b91b571159c556cc9c33de4bdfad72ef762359515bd0b222c0c367c5c ] || exit 1
     LC_ALL=C awk '
         FILENAME==ARGV[1] {
@@ -1336,7 +1595,7 @@ prepare_restart_runner() (
         FNR==710 { print "    sv_mark_restart"; print; print "    sv_rc=$?; sv_mark_restart; return \"$sv_rc\""; next }
         { print }
     ' "$0" "$MOD/sv-process.sh" "$CLI" > "$1" || exit 1
-    [ "$(file_hash "$1")" = "$restart_runner_hash" ] && "$SHELL_BIN" -n "$1"
+    [ "$(file_hash "$1")" = "$sv_restart_pin" ] && "$SHELL_BIN" -n "$1"
 )
 
 video_trial_start() (
@@ -1379,13 +1638,13 @@ video_select() {
 trial_cli=4cd16297c33bb0144eb34e3e365fc94dc44c2ec6a6eaaa3f66b19d9ed72d836c
 trial_stage() {
     case "$original$wanted" in *[!A-Za-z0-9._-]*) return 1;; esac
-    [ "$(version_code "$MOD")" = 74 ] && grep -qx 'version=v74-sv1' "$MOD/module.prop" || return 1
+    [ "$(version_code "$MOD")" = 74 ] && sv_pins && grep -qx 'version=v74-sv[12]' "$MOD/module.prop" || return 1
     for part in "$MOD" "$MOD/config" "$MOD/strategy" "$MOD/system" "$MOD/system/bin" "$CLI" \
                 "$choice" "$MOD/strategy/$wanted.sh" "$MOD/strategy/$original.sh"; do
         [ ! -L "$part" ] || return 1
     done
     [ -f "$choice" ] && [ -f "$MOD/strategy/$wanted.sh" ] && [ -f "$MOD/strategy/$original.sh" ] &&
-        [ "$(file_hash "$CLI")" = "$trial_cli" ] && [ "$(fast_start_mode)" != unsupported ] || return 1
+        [ "$(file_hash "$CLI")" = "$sv_cli" ] && [ "$(fast_start_mode)" != unsupported ] || return 1
     saved=$(mktemp "$MOD/config/.sv-saved.XXXXXX") || return 1
     staged=$(mktemp "$MOD/config/.sv-trial.XXXXXX") || return 1
     cp -p "$choice" "$saved" && cp -p "$saved" "$staged" &&

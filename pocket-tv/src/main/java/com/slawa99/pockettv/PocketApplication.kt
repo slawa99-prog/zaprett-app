@@ -487,7 +487,7 @@ open class PocketApplication : Application() {
         prefs.edit().remove("awaiting_video").apply()
         notifyChanged()
     }
-    internal val tvAvailable get() = connected && module.version=="v74-sv1" &&
+    internal val tvAvailable get() = connected && (module.version=="v74-sv1" || module.version=="v74-sv2") &&
         module.versionCode==74 && module.service=="running" && module.selected in module.strategyNames &&
         module.catalogId.isNotBlank() && !snapshot.active && !update.blocksChanges && !video.locksControls
     private val tvState by lazy { getSharedPreferences("tv_trial",MODE_PRIVATE) }

@@ -392,7 +392,7 @@ def series(server):
     passed = [r for r in value['rows'] if r[1]=='pass']
     assert len(passed)==5 and len(value['rows'])==10, value
     assert [r[:2] for r in value['rows'][:4]] == [
-        ['alt1','no_start'],['2alt2','no_start'],['2alt3','pass'],['2alt4','unmeasured']]
+        ['alt1','no_start'],['2alt4','no_start'],['2alt2','pass'],['2alt3','unmeasured']]
     third = passed[0][3]
     assert ' · SF · ' in third and '20 с' in third and server.slow >= 8
     assert int(re.search(r'шаг (\d+)',third).group(1)) > 2500

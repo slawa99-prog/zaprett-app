@@ -71,6 +71,40 @@ internal object VideoRank {
         // No trusted ranking. Test the selected strategy first, then the live catalog.
         return (listOf(m.selected) + m.strategies).filter { PocketProtocol.safeName(it) }.distinct()
     }
+    // History is a scheduling hint only. Preserve every network tier and
+    // require fresh video, covers and the post-apply check on every run.
+    fun order(base: List<String>, s: TestSnapshot, m: ModuleInfo, last: VideoRun?): List<String> {
+        if (base.isEmpty() || !hasCandidates(s,m)) return base
+        val prev = last?.takeIf { !it.needsFreshVideo && it.phase == "done" && !it.repair &&
+            it.catalog == s.catalogId && it.rows.any { row -> row.name == it.winner && row.passed } }
+        val tried = prev?.rows?.mapTo(hashSetOf()) { it.name }.orEmpty()
+        val previousIndex = prev?.queue?.withIndex()?.associate { it.value to it.index }.orEmpty()
+        val scores = s.results.associateBy { it.name }
+        val buckets = base.groupBy { name -> scores.getValue(name).let { it.fraction to it.ok } }
+        return buckets.values.flatMap { group ->
+            val priority = listOfNotNull(m.selected, prev?.winner).distinct().filter { it in group }
+            val families = priority.mapTo(hashSetOf()) { it.removeSuffix("_z2") }
+            val rest = group.filterNot { it in priority }.sortedWith(
+                compareBy<String> { it in tried }.thenBy { previousIndex[it] ?: Int.MAX_VALUE })
+            val (unique, siblings) = rest.partition { families.add(it.removeSuffix("_z2")) }
+            priority + unique + siblings
+        }
+    }
+
+    // A paused run must keep its exact queue, even when it replaced
+    // the previous winner in storage. Reject changed membership or tiers.
+    fun validQueue(queue: List<String>, s: TestSnapshot, m: ModuleInfo): Boolean {
+        val base = manualCandidates(s,m)
+        if (base == queue) return true
+        if (!hasCandidates(s,m) || queue.size != base.size || queue.toSet() != base.toSet()) return false
+        val scores = s.results.associateBy { it.name }
+        return base.indices.all { i ->
+            val a = scores.getValue(base[i])
+            val b = scores.getValue(queue[i])
+            a.ok == b.ok && a.fraction == b.fraction
+        }
+    }
+
     // Recovery is a short health check. It never replaces a five-pass comparison.
     fun recoveryCandidates(s: TestSnapshot, m: ModuleInfo, confirmed: String,
         history: List<VideoMark>, previous: String): List<String> {

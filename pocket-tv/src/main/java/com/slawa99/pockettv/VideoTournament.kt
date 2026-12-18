@@ -258,7 +258,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         val v = run ?: return false
         return !v.repair && v.phase == "paused" && !v.needsFreshVideo && matches(s,m) && v.currentFor(bootStamp,network) &&
             m.selected == v.original && m.service in setOf("running","stopped") &&
-            v.catalogOnly == !VideoRank.reusable(s,m) && v.queue == VideoRank.manualCandidates(s,m)
+            v.catalogOnly == !VideoRank.reusable(s,m) && VideoRank.validQueue(v.queue,s,m)
     }
     private fun unavailable(m: ModuleInfo, candidates: List<String>, network: Long) = when {
         m.versionCode !in 71..74 -> "Для видеотеста нужен проверенный Pocket 71–74."
@@ -291,7 +291,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     }
     fun armSaved(s: TestSnapshot, m: ModuleInfo, network: Long) {
         if (locksControls || s.active) return
-        val candidates = VideoRank.manualCandidates(s,m)
+        val candidates = VideoRank.order(VideoRank.manualCandidates(s,m),s,m,ranking)
         val why = unavailable(m,candidates,network)
         if (why.isNotEmpty()) { rejected(why); return }
         val v = run
@@ -340,7 +340,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         }
         if (!available || !visible || host == null) return
         if (!locksControls && armed.isNotEmpty() && armed == s.id && !s.active) {
-            val candidates = VideoRank.candidates(s,m)
+            val candidates = VideoRank.order(VideoRank.candidates(s,m),s,m,ranking)
             val why = when {
                 !s.completeForVideo -> { armed = ""; return }
                 !s.matches(m) -> "Каталог изменился. Нужен новый подбор."

@@ -15,7 +15,7 @@ def checks(network, restart, rounds):
     # Extract only the functions, never run the module's entry points.
     helpers = functions(network)
     helpers = helpers[helpers.index('sv_net_term() ('):]
-    layout = network[network.index('        sv_install_layout() {'):network.index('        sv_net_setup\n')]
+    layout = network[network.index('        sv_install_layout() {'):network.index('        sv_net_setup\n',network.index('        sv_install_layout() {'))]
     assert 'append_unique_rule ' not in layout and layout.count('sv_net_append ') == 4
     roles = restart[restart.index('sv_serial_snapshot() {'):restart.index('\nensure_default_config\n')]
     assert 'sv_search_roles vacant' in restart and 'sv_lists_unchanged || sv_prepare_lists' in restart
@@ -31,6 +31,8 @@ CHAIN_ZAPRET_POST=OUTTEST
 _tcp_ports="80 443"
 _udp_ports=443
 HAS_IP6_NFQUEUE=1
+# Simulate a platform rejecting range rules in the existing reuse tests.
+sv_test_append() { append_unique_rule "$@"; }
 append_unique_rule() {
     added=$((added+1))
     case "$ranges:$7" in
@@ -189,7 +191,7 @@ def verify(fixture):
             if part == gen:
                 changed = data.replace(b'sv_confirm_list "$id"', b'sv_confirm_list "other"')
             elif part.name == 'module.prop':
-                changed = data.replace(b'v74-sv1', b'v74-other')
+                changed = data.replace(b'v74-sv1', b'v74-other').replace(b'v74-sv2', b'v74-other')
             else:
                 changed = data + b'\n'
             assert changed != data

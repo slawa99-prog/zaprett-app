@@ -96,7 +96,7 @@ class MainActivity : Activity() {
             !app.update.blocksChanges && !app.snapshot.active
     }
     private val tvTcpAvailable: Boolean get() = app.connected && app.module.run {
-        versionCode == 74 && version == "v74-sv1" && selected in strategyNames &&
+        versionCode == 74 && (version == "v74-sv1" || version == "v74-sv2") && selected in strategyNames &&
             (app.tvTcp == "on" || service == "running" && app.tvTcp == "off")
     }
     private val observer: () -> Unit = { render() }

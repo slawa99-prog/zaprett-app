@@ -44,12 +44,12 @@ def note(msg):
 def old_install():
     adb('uninstall', PKG, check=False)
     assert 'Success' in adb('install', PREVIOUS)
-    assert 'versionCode=35 ' in shell('dumpsys', 'package', PKG)
+    assert 'versionCode=36 ' in shell('dumpsys', 'package', PKG)
     shell('am', 'start', '-W', '-n', PKG+'/.MainActivity')
     shell('input', 'keyevent', 'KEYCODE_HOME')
     shell('am', 'kill', PKG)  # force-stop would intentionally suppress background work.
     priv('sh', '-c', 'mkdir -p files shared_prefs; echo 2alt4 > files/qa-selected; echo off > files/qa-mode; : > files/qa-upgrade-events')
-    # Simulate leaving 1.6.4 with an unfinished client survey. Preserve existing
+    # Simulate leaving 1.6.5 with an unfinished client survey. Preserve existing
     # startup settings and require the upgrade itself to be completely passive.
     for name, tag, field, value in [('friendly', 'boolean', 'awaiting_video', 'true'),
                                      ('tv_trial', 'long', 'started', '1234')]:
@@ -77,7 +77,7 @@ def replaced(apk):
     before = prefs(), prefs('tv_trial')
     known = starts()
     assert 'Success' in adb('install', '-r', apk)
-    assert 'versionCode=36 ' in shell('dumpsys', 'package', PKG)
+    assert 'versionCode=37 ' in shell('dumpsys', 'package', PKG)
     for _ in range(10):
         time.sleep(1)
         assert not shell('pidof', PKG, PKG+':videoprobe', check=False).strip(), 'Unexpected SV Pocket process'
@@ -95,10 +95,10 @@ def replaced(apk):
 REPORT.write_text('')
 old_install()
 replaced(CURRENT)
-note('Shipped 1.6.4 → 1.6.5 replacement. No receiver, job service, boot permission, process start or foreground launch. Data retained.')
+note('Shipped 1.6.5 → 1.7.0 replacement. No receiver, job service, boot permission, process start or foreground launch. Data retained.')
 old_install()
 replaced(QA)
-note('QA 1.6.4 → 1.6.5 replacement. No process or module queries while closed. Fast start remained off and 2alt4 unchanged.')
+note('QA 1.6.5 → 1.7.0 replacement. No process or module queries while closed. Fast start remained off and 2alt4 unchanged.')
 shell('am', 'start', '-W', '-n', PKG+'/.MainActivity')
 deadline = time.monotonic() + 30
 while time.monotonic() < deadline:

@@ -4,6 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoScoreTest {
+    @Test fun scheduleRotatesOnlyWithinTrustedTiersAndRetestsTheWinner() {
+        val names = listOf("A","A_z2","B","C","D","E","F","ALT13","zero","skip")
+        val m=ModuleInfo("v74-sv2","running","F",names,true,versionCode=74,catalogId="new")
+        val results=names.map { when(it) {
+            "ALT13" -> ProbeResult(it,"OK",3,4,4,4,4,4)
+            "zero" -> ProbeResult(it,"OK",0,4,0,4,0,4)
+            "skip" -> ProbeResult(it,"SKIP",0,0,0,0,0,0)
+            else -> ProbeResult(it,"OK",4,4,4,4,4,4)
+        } }
+        val s=TestSnapshot("next","completed",names.size,results=results,catalogId="new")
+        val base=VideoRank.candidates(s,m)
+        val old=VideoRun("last","new","F",true,base,99L,
+            rows=base.take(5).map { VideoMark(it,"pass",1200L) }, phase="done",winner="C")
+        val next=VideoRank.order(base,s,m,old)
+        assertEquals(listOf("F","C","E","A","B","D","A_z2","ALT13","zero"),next)
+        assertTrue(VideoRank.validQueue(next,s,m))
+        assertFalse(VideoRank.validQueue(next.reversed(),s,m))
+        assertFalse(VideoRank.validQueue(next.dropLast(1)+"skip",s,m))
+        assertFalse(VideoRank.validQueue(next.dropLast(1)+"A",s,m))
+        assertEquals(listOf("F","A","B"),VideoRank.order(base,s,m,old.copy(catalog="old")).take(3))
+        assertEquals(VideoDecision.Continue,VideoRank.decide(emptyList(),next.size))
+        assertEquals(base,VideoRank.order(base,s.copy(status="interrupted"),m,old))
+    }
     @Test fun historyCannotCountAsALiveCheckOnAnotherBootOrConnection() {
         val old = VideoRun("r","cat","s",true,listOf("s"),103L)
         assertFalse(old.currentFor(4,103))

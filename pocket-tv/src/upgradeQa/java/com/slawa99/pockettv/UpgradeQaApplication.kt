@@ -159,6 +159,11 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     }
     override fun log()=""
     override fun videoTransition(action:String,session:String,catalog:String,original:String,target:String,direct:Boolean):String {
+        if (File(dir,"qa-module-busy").exists()) {
+            trace("busy $action $target")
+            throw RootCommandFailure("Предыдущая операция ещё выполняется. Дождитесь её завершения.",
+                "Root command: video-transition; exit: 75", 75)
+        }
         check(catalog=="qa-video")
         when {
             series -> check(direct && session=="qa-saved-300")

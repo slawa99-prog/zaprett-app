@@ -49,6 +49,13 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
         }
     }
     val confirming get() = confirmClip >= 0
+    // Older builds stored a generic Magisk error even for a busy module.
+    val recoveryHint get() = when {
+        message.contains("Предыдущая операция") || message.contains("Модуль занят") ->
+            "Модуль занят. Если это повторяется, перезагрузите приставку."
+        message.startsWith("Возврат настроек не завершён.") -> message
+        else -> "Не удалось вернуть прежние настройки. Можно отменить проверку или повторить возврат."
+    }
     val inProgress get() = phase in setOf("ready","switch","playing","commit","recheck","restore","recover")
     // 1.6.0 saved a sign-in hint even for a missing frame clock.
     // Present the actionable reason without rewriting the saved queue.
@@ -199,7 +206,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     private var pending = false
     private var stopping = ""
     private var paused = false
-    private var recoveryTried = false
+    private var restoreRequested = false
     private var host: ((VideoTicket) -> Boolean)? = null
     val isStopping get() = stopping.isNotEmpty()
     // Step clocks are transient. A status refresh or returning from the menu
@@ -226,6 +233,10 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
             edit.apply()
         }
         run?.takeIf { locksControls }?.let {
+            // Recover a crashed trial once. A failed/interrupted rollback already
+            // has an owner and must remain dismissible across process restarts.
+            if (it.phase == "recover") return@let
+            restoreRequested = it.owned.isNotEmpty() && it.phase != "restore"
             val msg = if (it.repair) "Восстановление прервано. Запустите проверку повторно."
                 else "Видеотест прервался. Можно продолжить с сохранёнными результатами."
             store(it.copy(phase = if (it.owned.isEmpty()) "paused" else "recover", message = msg, token = ""))
@@ -262,14 +273,16 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     }
     private fun unavailable(m: ModuleInfo, candidates: List<String>, network: Long) = when {
         m.versionCode !in 71..74 -> "Для видеотеста нужен проверенный Pocket 71–74."
-        !PocketProtocol.safeName(m.selected) || m.selected !in m.strategyNames || m.service !in setOf("running","stopped") ->
-            "Сначала выберите исходную стратегию и проверьте состояние обхода."
+        !PocketProtocol.safeName(m.selected) || m.selected !in m.strategyNames ->
+            "Не удалось определить текущую стратегию. Обновите состояние модуля в настройках."
+        m.service !in setOf("running","stopped","degraded") ->
+            "Не удалось проверить состояние обхода. Обновите состояние модуля в настройках."
         candidates.isEmpty() -> "Нет доступных стратегий для видеотеста."
         network == 0L -> "Нет активной сети для проверки видео."
         else -> ""
     }
     private fun begin(v: VideoRun) {
-        recoveryTried = false
+        restoreRequested = false
         stopping = ""
         paused = false
         store(v.copy(startedBoot=bootStamp), begin = true)
@@ -283,23 +296,23 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         val history = ranking?.takeIf { !it.needsFreshVideo && it.catalog == m.catalogId }?.rows.orEmpty()
         val previous = lastRepair?.takeIf { !it.needsFreshVideo && it.catalog == m.catalogId && it.phase == "done" }?.winner.orEmpty()
         val queue = VideoRank.recoveryCandidates(s, m, confirmed, history, previous)
-        val why = unavailable(if (m.service == "degraded") m.copy(service="running") else m, queue, network)
+        val why = unavailable(m, queue, network)
         if (why.isNotEmpty()) return why
         begin(VideoRun(receipt(s), m.catalogId, m.selected, m.service != "stopped", queue, network,
             directSession = s.liveSession, catalogOnly = true, repair = true, observeOnly = m.service == "running"))
         return null
     }
-    fun armSaved(s: TestSnapshot, m: ModuleInfo, network: Long) {
+    fun armSaved(s: TestSnapshot, m: ModuleInfo, network: Long, fresh: Boolean = false) {
         if (locksControls || s.active) return
         val candidates = VideoRank.order(VideoRank.manualCandidates(s,m),s,m,ranking)
         val why = unavailable(m,candidates,network)
         if (why.isNotEmpty()) { rejected(why); return }
         val v = run
-        if (v != null && canResume(s,m,network)) {
+        if (!fresh && v != null && canResume(s,m,network)) {
             begin(v.copy(phase="ready", owned="", message="", token="", wasOn=m.service=="running",
                 directSession=s.liveSession))
         } else {
-            begin(VideoRun(receipt(s),m.catalogId,m.selected,m.service=="running",candidates,network,
+            begin(VideoRun(receipt(s),m.catalogId,m.selected,m.service!="stopped",candidates,network,
                 directSession=s.liveSession, catalogOnly=!VideoRank.reusable(s,m)))
         }
     }
@@ -330,12 +343,35 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         lastRepair = repair
         lastEvent = if (lastWasRepair) repair else rank
     }
-    fun retryRestore() { recoveryTried = false; changed(false) }
+    fun retryRestore(expected: VideoRun) {
+        if (pending || run !== expected || expected.phase != "recover") return
+        restoreRequested = true
+        changed(false)
+    }
+
+    // Only the failed local checkpoint is ours to discard. Do not clear the
+    // network history, apply a strategy, release a module lock or stop a worker.
+    fun discardRecovery(expected: VideoRun): Boolean {
+        if (pending || run !== expected || expected.phase != "recover") return false
+        val edit = pref.edit().remove(if (expected.repair) "repair" else "run")
+            .remove("armed").remove("armed_version").remove("armed_boot").remove("last_repair")
+        if (!edit.commit()) return false
+        if (expected.repair) lastRepair = null else ranking = null
+        lastEvent = null
+        restoreRequested = false
+        stopping = ""
+        paused = false
+        changed(false)
+        return true
+    }
     fun tick(s: TestSnapshot, m: ModuleInfo, available: Boolean, visible: Boolean, network: Long) {
         if (pending) return
         var v = run
         if (v?.phase == "recover") {
-            if (available && !recoveryTried) { recoveryTried = true; startRestore(v, true, v.message) }
+            if (available && restoreRequested) {
+                restoreRequested = false
+                startRestore(v, true, if (v.repair) "Восстановление прервано." else "Видеотест прерван.")
+            }
             return
         }
         if (!available || !visible || host == null) return
@@ -352,7 +388,7 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 rejected(why)
                 return
             }
-            begin(VideoRun(s.id,m.catalogId,m.selected,m.service=="running",candidates,network))
+            begin(VideoRun(s.id,m.catalogId,m.selected,m.service!="stopped",candidates,network))
         }
         v = run ?: return
         if (v.phase != "ready" && v.phase != "recheck") return
@@ -443,10 +479,26 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         }
     }
     private fun change(action: String, v: VideoRun, name: String, done: (String) -> Unit) {
+        val previous = run
         store(v); pending = true; changed(false)
         worker.execute {
-            val outcome = try { command(action,v,name) } catch(e:Exception) { "error: " + (e.message ?: "нет ответа модуля").take(380) }
-            main.post { pending = false; done(outcome) }
+            val outcome = try { command(action,v,name) } catch(e:Exception) {
+                val detail = (e.message ?: "Нет ответа модуля.").take(260)
+                if (e is RootCommandFailure && e.exitCode == 75) "busy: $detail" else "error: $detail"
+            }
+            main.post {
+                pending = false
+                // The bridge refuses a busy try/commit before changing anything.
+                // Keep the last actual trial as the rollback target, never the
+                // rejected target. With no trial yet there is nothing to undo.
+                if (previous != null && action in setOf("try","commit") && outcome.startsWith("busy: ")) {
+                    stopping = ""
+                    val owned = previous.owned.isNotEmpty()
+                    store(previous.copy(phase=if (owned) "recover" else "stopped", token="", confirmClip=-1,
+                        message=busyMessage(outcome)))
+                    changed(!owned)
+                } else done(outcome)
+            }
         }
     }
     private fun record(mark: VideoMark) {
@@ -581,6 +633,11 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         val msg=stopping; stopping=""
         startRestore(v.copy(confirmClip=-1),paused,msg)
     }
+    private fun busyMessage(result: String): String {
+        val detail = result.removePrefix("busy: ")
+        return if (detail.isBlank() || detail.startsWith("Предыдущая операция") || detail.startsWith("Каталог управления занят"))
+            "Модуль занят. Если это повторяется, перезагрузите приставку." else detail
+    }
     private fun startRestore(input: VideoRun, pause: Boolean, why: String) {
         val v = input.copy(confirmClip=-1)
         fun terminal() {
@@ -593,8 +650,8 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 "restored" -> terminal()
                 "changed" -> handleFailure(result)
                 else -> {
-                    recoveryTried=true
-                    store(run!!.copy(phase="recover",message="Не удалось восстановить обход. Проверьте Magisk и повторите восстановление. " + result.removePrefix("error: ")))
+                    val hint = if (result.startsWith("busy: ")) busyMessage(result) else result.removePrefix("error: ")
+                    store(run!!.copy(phase="recover",message="Возврат настроек не завершён. $hint"))
                     changed(false)
                 }
             }

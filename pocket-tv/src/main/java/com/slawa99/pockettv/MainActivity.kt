@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private val pageNames = listOf("Главная", "Стратегии", "Подбор", "Журнал", "О приложении", "Диагностика", "Настройки", "Обновление обхода", "Расширенные настройки")
     private val backStack = mutableListOf<Int>()
     private var followRepair = false
+    private var focusFreshVideo = false
     private val focusByPage = mutableMapOf<Int, String>()
     private val selectionByPage = mutableMapOf<Int, Int>()
     // A video-only retest reuses the network session ID and may elect the same winner.
@@ -343,6 +344,7 @@ class MainActivity : Activity() {
     private fun showPage(index: Int, remember: Boolean = true) {
         if (remember && index != page) { rememberPosition(); backStack.add(page) }
         if (index != 5) followRepair = false
+        if (index != page) focusFreshVideo = false
         if (page == 5 && index != page && app.checkingRepair) app.cancelRepairCheck()
         page = index.coerceIn(0, 8)
         health = null
@@ -521,7 +523,7 @@ class MainActivity : Activity() {
         addControl(body, "repair_stop", "Остановить восстановление") {
             when {
                 app.checkingRepair -> app.cancelRepairCheck()
-                app.video.run?.phase == "recover" -> { app.video.retryRestore(); if (!app.connected) app.refresh(); requestVideoTick() }
+                app.video.run?.phase == "recover" -> confirmStop()
                 app.video.run?.repair == true -> app.video.stop("Восстановление остановлено.", false)
             }
         }
@@ -816,9 +818,10 @@ class MainActivity : Activity() {
         controls["open_updates"]?.text = if (newModule) "Обновление обхода YouTube · Доступна новая версия"
             else "Обновление обхода YouTube"
         val vr = app.video.run
+        val recovering = vr?.phase == "recover"
         status.text = when {
             page == 5 && (app.checkingRepair || vr?.repair == true) -> ""
-            vr?.phase == "recover" -> vr.message
+            vr?.phase == "recover" -> vr.recoveryHint
             vr?.phase == "restore" -> "Возвращаем прежнюю настройку обхода…"
             vr?.phase == "switch" && vr.clip == 1 && vr.rows.isEmpty() && vr.firstClipError.isEmpty() -> "Проверим первую группу на резервном ролике. Включаем ${vr.owned}…"
             vr?.phase == "switch" -> "Включаем ${vr.owned}  ·  ${vr.playerLabel}"
@@ -872,7 +875,10 @@ class MainActivity : Activity() {
             b.isClickable = clickable
             b.alpha = if (clickable) 1f else .65f
         }
-        controls["cancel"]?.text = if(vr?.phase=="recover") "Восстановить" else "Остановить"
+        (controls["cancel"] as? ActionCard)?.apply {
+            text = if (recovering) "Отменить тест" else "Остановить"
+            detail = if (recovering) "Без смены настроек" else "Вернуть настройки"
+        }
         (controls["auto_update_check"] as? PocketButton)?.apply {
             text = "Проверять обновления при запуске"
             toggle = app.automaticUpdateCheck
@@ -905,6 +911,7 @@ class MainActivity : Activity() {
             info?.text = when {
                 u.pending -> "Обновление готово"
                 u.installing || app.updateRequested -> "Обновляем обход"
+                recovering -> "Проверка прервана"
                 vr?.repair == true -> "Восстанавливаем YouTube"
                 picking -> "Идёт подбор"
                 !clientReadyNow -> "Проверяем обход…"
@@ -916,6 +923,7 @@ class MainActivity : Activity() {
             subtitle?.text = when {
                 u.pending -> "Перезагрузите приставку, чтобы завершить установку."
                 u.installing || app.updateRequested -> "Дождитесь окончания установки."
+                recovering -> "Откройте проверку, чтобы отменить её или вернуть настройки."
                 s.active -> "Проверено стратегий  ${s.completed} из ${s.total}"
                 vr?.repair == true -> "Проверка стратегии  ${vr.queue.getOrNull(vr.rows.size) ?: m.selected}"
                 app.video.locksControls -> "Видеотест  ·  Прошли проверку  ${run?.passCount ?: 0}"
@@ -944,6 +952,7 @@ class MainActivity : Activity() {
             }
             controls["home_primary"]?.text = when {
                 u.blocksChanges -> "К обновлению"
+                recovering -> "К проверке"
                 vr?.repair == true -> "Восстановление"
                 picking -> "Открыть подбор"
                 !clientReadyNow -> "Подождите…"
@@ -961,8 +970,13 @@ class MainActivity : Activity() {
             }
             (controls["home_test"] as? ActionCard)?.apply {
                 val resume = run?.phase == "paused" && app.video.canResume(s, m, videoNetwork())
-                text = if (picking && vr?.repair != true) "Ход подбора" else "Подобрать стратегию"
+                text = when {
+                    recovering -> "Проверка прервана"
+                    picking && vr?.repair != true -> "Ход подбора"
+                    else -> "Подобрать стратегию"
+                }
                 detail = when {
+                    recovering -> "Отменить или вернуть настройки"
                     picking && vr?.repair != true -> "Посмотреть результаты"
                     resume -> "Можно продолжить видеотест"
                     else -> "Сравнить сеть и видео"
@@ -987,7 +1001,7 @@ class MainActivity : Activity() {
                 accent = if (working) PocketColors.blue else if (exhausted || interrupted || app.help.offline) PocketColors.gold else mint
             }
             info?.text = when {
-                repair?.phase == "recover" -> "Проверьте доступ Magisk"
+                recovering -> "Проверка прервана"
                 repair?.phase == "restore" -> "Возвращаем настройки"
                 repair?.confirming == true -> "Повторная проверка"
                 repair?.phase == "commit" -> "Подтверждаем результат"
@@ -999,7 +1013,8 @@ class MainActivity : Activity() {
                 else -> app.help.title
             }
             subtitle?.text = when {
-                repair?.phase == "recover" -> repair.message
+                repair?.phase == "recover" -> repair.recoveryHint
+                recovering -> "Откройте «Подбор», чтобы отменить видеотест или вернуть настройки."
                 repair != null -> "${repair.playerLabel}  ·  Стратегия $current  ·  ${minOf(repair.rows.size + 1, repair.queue.size)} из ${repair.queue.size}\nРолик откроется автоматически. Дождитесь окончания проверки."
                 s.active || app.video.locksControls -> "Откройте раздел «Подбор», чтобы посмотреть результаты или остановить проверку."
                 u.blocksChanges -> "Завершите обновление перед проверкой."
@@ -1008,7 +1023,7 @@ class MainActivity : Activity() {
                     "\nСтратегия  ${m.selected}" else ""
             }
             controls["repair_stop"]?.text = when {
-                repair?.phase == "recover" -> "Повторить возврат настроек"
+                repair?.phase == "recover" -> "Отменить проверку"
                 app.checkingRepair -> "Отменить проверку"
                 else -> "Остановить восстановление"
             }
@@ -1054,12 +1069,14 @@ class MainActivity : Activity() {
             visible("cancel", s.active || videoBusy)
             controls["video_only"]?.text = if (paused) "Продолжить видеотест" else "Только видеотест"
             progressTitle?.text = when {
+                // A stale catalog excludes the marks, not the interrupted state.
+                recovering -> if (vr?.repair == true) "Проверка прервана" else "Видеотест прерван"
                 run?.confirming == true -> "Проверяем результат после включения"
                 run?.phase == "done" && !run.currentFor(app.video.bootStamp,videoNetwork()) ->
                     "Сохранённый видеотест  ·  Лучшая — ${run.winner}"
                 run?.phase == "done" -> if (m.selected == run.winner) "Видеотест завершён  ·  Выбрана ${run.winner}"
                     else "Видеотест завершён  ·  Лучшая по видео — ${run.winner}"
-                run?.phase in setOf("paused", "stopped", "recover") -> run?.summaryMessage
+                run?.phase in setOf("paused", "stopped") -> run?.summaryMessage
                 run?.repair == true -> "Восстановление YouTube"
                 videoBusy -> if (run?.directSession != null) "Видеотест" else "Этап 2 из 2  ·  Проверка видео"
                 s.status == "interrupted" && VideoRank.reusable(s,m) -> "Подбор прерван  ·  Сетевой рейтинг сохранён"
@@ -1070,12 +1087,13 @@ class MainActivity : Activity() {
             }
             progressTitle?.setTextColor(if (run?.phase == "done") mint else ink)
             progress?.apply {
-                visibility = if (s.active || videoBusy) View.VISIBLE else View.GONE
+                visibility = if (s.active || videoBusy && !recovering) View.VISIBLE else View.GONE
                 isIndeterminate = s.status in setOf("starting", "restoring", "cancelling") || run?.phase in setOf("commit", "restore")
                 max = if (run?.repair == true) 1 else if (videoBusy) VideoRank.MIN_PASSES else maxOf(1, s.total)
                 progress = if (videoBusy) run?.passCount ?: 0 else s.completed
             }
             progressCount?.text = when {
+                recovering && !s.active -> if (s.total > 0) "Сеть  ${s.completed}/${s.total}  ·  Результаты сохранены" else "Проверка остановлена"
                 run != null && run.queue.isNotEmpty() ->
                     (if (run.catalogOnly) "" else "Сеть  ${s.completed}/${s.total}     ·     ") +
                         (if (run.unmeasured > 0) "Попыток  ${run.rows.size}   ·   Без оценки  ${run.unmeasured}   ·   "
@@ -1087,6 +1105,7 @@ class MainActivity : Activity() {
             }
             subtitle?.apply {
                 text = when {
+                    recovering -> "Нажмите «Отменить тест». Затем можно запустить «Только видеотест»."
                     run?.phase == "done" && m.service=="running" -> "${run.playerLabel}  ·  OK открывает подробности стратегии"
                     run?.phase == "done" -> "${run.playerLabel}  ·  Откройте стратегию кнопкой OK, чтобы включить её"
                     vr?.needsFreshVideo == true && !videoBusy && !s.active -> "Старые результаты без обложек. Нажмите «Только видеотест»."
@@ -1107,8 +1126,8 @@ class MainActivity : Activity() {
                     !app.connected && s.id.isEmpty() -> "Откройте раздел «Диагностика» для подключения модуля."
                     !m.compatible && app.connected -> "Для подбора обновите модуль Pocket в настройках."
                     s.id.isEmpty() -> "«Только видеотест» начнёт с текущей стратегии без проверки сети по всему каталогу."
-                    !s.matches(m) -> "Результаты из прежнего каталога. Повторите подбор для актуальной оценки."
-                    run?.phase == "stopped" -> "Результаты сохранены. Выберите стратегию вручную."
+                    !s.matches(m) -> "Рейтинг из прежнего каталога. «Только видеотест» проверит видео без повторной проверки сети."
+                    run?.phase == "stopped" -> "Нажмите «Только видеотест», чтобы проверить видео заново."
                     s.active -> ""
                     else -> "По качеству сетевого подключения  ·  OK открывает подробности"
                 }
@@ -1150,6 +1169,11 @@ class MainActivity : Activity() {
             val preview = if (full.length <= 32000) full else full.take(4000) +
                 "\n\n[Показаны начало и конец. Полный журнал — в файле «Поделиться».]\n\n" + full.takeLast(28000)
             if (view.text != preview) view.text = preview
+        }
+        if (focusFreshVideo && idle) {
+            focusFreshVideo = false
+            val start = controls["video_only"]
+            if (start != null && start.isShown && start.isEnabled && start.requestFocus()) return
         }
         // The Stop control disappears while the strategy is being committed or restored.
         // Transfer focus exactly once, unless the viewer moved to the menu.
@@ -1326,7 +1350,7 @@ class MainActivity : Activity() {
         }
         dialog.show()
     }
-    private fun startSavedVideo(resume: Boolean, snapshot: TestSnapshot, module: ModuleInfo) {
+    private fun startSavedVideo(resume: Boolean, snapshot: TestSnapshot, module: ModuleInfo, fresh: Boolean = false) {
         val network = videoNetwork()
         if (!app.changesAllowed || snapshot != app.snapshot || module != app.module ||
             resume != app.video.canResume(snapshot, module, network)) {
@@ -1334,7 +1358,7 @@ class MainActivity : Activity() {
             render()
             return
         }
-        app.video.armSaved(snapshot, module, network)
+        app.video.armSaved(snapshot, module, network, fresh)
         requestVideoTick()
     }
     private fun confirmVideoOnly() {
@@ -1348,15 +1372,17 @@ class MainActivity : Activity() {
             else -> "Запустить только видеотест?"
         }
         val mode = when {
-            resume -> "Готовые результаты видео сохранятся."
+            resume -> "Продолжите с сохранёнными результатами или начните видео сначала. Сеть повторно проверять не будем."
             rated && app.video.run?.needsFreshVideo == true -> "В старом тесте не проверяли обложки. Повторять проверку сети (${s.completed}/${s.total}) не нужно."
             rated -> "Используем сетевой рейтинг (${s.completed}/${s.total}). Повторная проверка сети не нужна."
             else -> "Начнём с ${m.selected}, затем пройдём по каталогу без предварительной проверки сети."
         }
-        AlertDialog.Builder(this).setTitle(title)
+        val dialog = AlertDialog.Builder(this).setTitle(title)
             .setMessage("$mode\n\n$selectionNotice")
             .setNegativeButton("Отмена", null)
-            .setPositiveButton(if (resume) "Продолжить" else "Запустить") { _, _ -> startSavedVideo(resume, s, m) }.show()
+            .setPositiveButton(if (resume) "Продолжить" else "Запустить") { _, _ -> startSavedVideo(resume, s, m) }
+        if (resume) dialog.setNeutralButton("Начать заново") { _, _ -> startSavedVideo(true, s, m, fresh = true) }
+        dialog.show()
     }
     private val selectionNotice get() =
         "$playbackNotice\n\nПосле ${VideoRank.MIN_PASSES} успешных проверок по 20 секунд закончим группу и перепроверим лучшую стратегию. Интернет может прерываться."
@@ -1377,7 +1403,29 @@ class MainActivity : Activity() {
         dialog.show()
     }
     private fun confirmStop() {
-        if(app.video.run?.phase=="recover"){ app.video.retryRestore();if(!app.connected)app.refresh();requestVideoTick();return }
+        val interrupted = app.video.run
+        if (interrupted?.phase == "recover") {
+            val label = if (interrupted.repair) "Отменить проверку" else "Отменить тест"
+            val dialog = AlertDialog.Builder(this)
+                .setTitle(if (interrupted.repair) "Отменить проверку?" else "Отменить видеотест?")
+                .setMessage("Приложение закроет прерванную проверку. Текущие настройки модуля и результаты сети сохранятся.\n\nЗатем можно запустить «Только видеотест».")
+                .setNegativeButton("Назад", null)
+                .setPositiveButton(label) { _, _ ->
+                    if (app.discardVideoRecovery(interrupted)) {
+                        focusFreshVideo = page == 1 || page == 2
+                        render()
+                        Toast.makeText(this, "Проверка отменена", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Не удалось отменить проверку. Обновите состояние.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            if (app.canTickVideo) dialog.setNeutralButton("Вернуть настройки") { _, _ ->
+                if (app.canTickVideo) app.video.retryRestore(interrupted)
+                else Toast.makeText(this, "Модуль занят. Повторите позже.", Toast.LENGTH_LONG).show()
+            }
+            dialog.show()
+            return
+        }
         val session = app.snapshot.id
         AlertDialog.Builder(this).setTitle("Остановить подбор?").setMessage("Готовые результаты сохранятся. Вернём прежнее состояние обхода.")
             .setNegativeButton("Продолжить подбор",null).setPositiveButton("Остановить") { _,_->

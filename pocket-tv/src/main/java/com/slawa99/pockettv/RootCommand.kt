@@ -3,7 +3,7 @@ package com.slawa99.pockettv
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
-internal class RootCommandFailure(message: String, val diagnostic: String) : IllegalStateException(message)
+internal class RootCommandFailure(message: String, val diagnostic: String, val exitCode: Int? = null) : IllegalStateException(message)
 
 private fun timingIntervals(output: String, prefix: String, count: Int): List<Long>? {
     val stamps = output.lineSequence().singleOrNull { it.startsWith(prefix) }
@@ -80,7 +80,7 @@ internal class RootCommand(private val start: (String) -> Process = {
             val detail = text.lineSequence().filterNot { it.startsWith("@@") }.joinToString("\n").trim().takeLast(3000)
             throw RootCommandFailure(detail.ifEmpty {
                 "Root-команда $name завершилась с кодом ${process.exitValue()}. Проверьте разрешение SV Pocket в Magisk."
-            }, "Root command: $name; exit: ${process.exitValue()}\n${text.takeLast(16000)}")
+            }, "Root command: $name; exit: ${process.exitValue()}\n${text.takeLast(16000)}", process.exitValue())
         }
         return text
     }

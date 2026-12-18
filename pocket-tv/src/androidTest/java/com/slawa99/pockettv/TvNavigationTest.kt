@@ -91,6 +91,69 @@ class TvNavigationTest {
         } finally { pref.edit().clear().commit() }
     }
 
+    @Test fun recoveryIsLocalAndCannotDiscardANewerRunOrTheNetworkReceipt() {
+        val ctx = instrument.targetContext
+        val prefs = ctx.getSharedPreferences("isolated-discard-qa", android.content.Context.MODE_PRIVATE)
+        val isolated = object : android.content.ContextWrapper(ctx) {
+            override fun getSharedPreferences(name: String, mode: Int) = prefs
+        }
+        val names = listOf("2alt4", "2alt2", "2alt3", "alt1", "ALT")
+        val m = ModuleInfo("v74-sv2","running",names[0],names,true,versionCode=74,catalogId="new")
+        val s = TestSnapshot("test","completed",names.size,profile="youtube",restore="ok",catalogId="new",
+            results=names.mapIndexed { i,n -> ProbeResult(n,"OK",5-i,5,0,0,0,0) })
+        val calls = mutableListOf<String>()
+        fun tournament() = VideoTournament(isolated, java.util.concurrent.Executor { it.run() },
+            android.os.Handler(android.os.Looper.getMainLooper()), { action,_,_ ->
+                calls.add(action)
+                throw RootCommandFailure("Предыдущая операция ещё выполняется.", "busy", 75)
+            }, {}, { fail(it) }).also { it.attach { error("unexpected player") } }
+        try {
+            val old = VideoRun("test","old","2alt2",true,names,17L,phase="recover",owned="2alt4",
+                message="Проверьте Magisk. Предыдущая операция ещё выполняется.")
+            assertTrue(prefs.edit().clear().putString("run",old.encode()).putString("network","retained").commit())
+            val stuck = tournament()
+            stuck.armed = s.id
+            val expected = stuck.run!!
+            assertFalse(stuck.matches(s,m))
+            assertTrue(expected.recoveryHint.contains("Модуль занят"))
+            assertFalse(expected.recoveryHint.contains("Magisk"))
+            stuck.tick(s,m,true,true,17L)
+            assertTrue(calls.isEmpty())
+            assertFalse(stuck.discardRecovery(expected.copy()))
+            assertTrue(stuck.discardRecovery(expected))
+            assertFalse(stuck.locksControls)
+            assertNull(tournament().run)
+            assertEquals("retained",prefs.getString("network",null))
+            assertTrue(tournament().armed.isEmpty())
+            stuck.tick(s,m,true,true,17L)
+            assertTrue(calls.isEmpty())
+            stuck.armSaved(s,m.copy(service="degraded"),17L)
+            assertTrue(stuck.run!!.wasOn)
+            assertEquals("2alt4",stuck.run!!.original)
+            assertFalse(stuck.discardRecovery(expected))
+            assertFalse(stuck.discardRecovery(stuck.run!!))
+            assertEquals("ready",stuck.run!!.phase)
+
+            val paused = old.copy(phase="paused",owned="",original="2alt4",catalog="new",startedBoot=stuck.bootStamp,
+                rows=listOf(VideoMark(names.first(),"stall")))
+            assertTrue(prefs.edit().putString("run",paused.encode()).commit())
+            val recheck = tournament()
+            assertTrue(recheck.canResume(s,m,17L))
+            recheck.armSaved(s,m,17L,fresh=true)
+            assertEquals(names,recheck.run!!.queue)
+            assertTrue(recheck.run!!.rows.isEmpty())
+            assertFalse(recheck.run!!.catalogOnly)
+            val repair = old.copy(original=names.first(),repair=true,catalogOnly=true,directSession=s.id)
+            assertTrue(prefs.edit().putString("run",paused.encode()).putString("repair",repair.encode()).commit())
+            val pendingRepair = tournament()
+            assertTrue(pendingRepair.run!!.repair)
+            assertTrue(pendingRepair.discardRecovery(pendingRepair.run!!))
+            assertNull(tournament().lastRepair)
+            assertEquals(paused,tournament().run)
+            assertTrue(calls.isEmpty())
+        } finally { prefs.edit().clear().commit() }
+    }
+
     @Test fun corruptVideoCheckpointsDoNotCrashOrAutoApply() {
         val run = VideoRun("session","catalog","A",true,listOf("A","B"),123L,
             rows=listOf(VideoMark("A","pass",2300)),phase="paused",webOnly=true)

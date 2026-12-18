@@ -18,6 +18,16 @@ class RootCommandTest {
         assertEquals("committed", videoReply("commit", "2alt2", "@@VIDEO committed"))
     }
 
+    @Test fun moduleContentionHasAnExitCodeIndependentOfItsTranslation() {
+        for (code in listOf(75,7)) {
+            val e = assertThrows(RootCommandFailure::class.java) {
+                shell().run("printf wait; exit $code", "video-transition", 2)
+            }
+            assertEquals("wait", e.message)
+            assertEquals(code, e.exitCode)
+        }
+    }
+
     @Test fun nonInteractiveCommandsReceiveEofBeforeWaitingForExit() {
         // An open stdin pipe used to leave this command waiting until timeout.
         assertEquals("finished", shell().run("cat >/dev/null; printf finished", "state", 2))
@@ -27,6 +37,7 @@ class RootCommandTest {
         val error = assertThrows(RootCommandFailure::class.java) {
             shell().run("printf '@@PHASE root\\n@@PHASE catalog\\n@@VERSION v72\\n'; exec sleep 10", "state", 1)
         }
+        assertNull(error.exitCode)
         assertTrue(error.message!!.contains("чтение каталога стратегий"))
         assertFalse(error.message!!.contains("Проверьте запрос разрешения"))
         assertTrue(error.diagnostic.contains("@@VERSION v72"))

@@ -270,7 +270,20 @@ open class PocketApplication : Application() {
             notice = current.headline()
         snapshot = current
     }
-    fun refresh() {
+    internal fun discardVideoRecovery(expected: VideoRun): Boolean {
+        if (!video.discardRecovery(expected)) return false
+        appendLog("Прерванная проверка отменена без возврата настроек · " + expected.diagnosticText())
+        if (expected.repair) {
+            helpAlternatives = false
+            help = HelpReport("Проверка отменена", "Возврат настроек отменён.")
+        }
+        // A timed-out transition may have left another strategy selected.
+        // Re-read it before allowing a new test, without changing startup options.
+        refresh(allowFastStart = false)
+        notifyChanged()
+        return true
+    }
+    fun refresh(allowFastStart: Boolean = true) {
         val epoch = stateEpoch
         operation(STATE_CHECK, finished = {
             if (epoch != stateEpoch && !connected && !cancelInFlight) refresh()
@@ -281,7 +294,7 @@ open class PocketApplication : Application() {
                 main.post {
                     if (epoch != stateEpoch) return@post
                     update = state.update; state.module?.let { module = it; connected = true }; accept(state.test)
-                    state.module?.let { reconcileFastStart(it, snapshot, update) }
+                    if (allowFastStart && !video.locksControls) state.module?.let { reconcileFastStart(it, snapshot, update) }
                     appendLog("Состояние: ${(System.nanoTime() - started) / 1_000_000} мс")
                     if (update.phase == "completed" && prefs.getInt("update_seen", -1) != update.version) {
                         prefs.edit().putInt("update_seen", update.version).apply()

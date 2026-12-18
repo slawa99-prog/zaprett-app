@@ -268,7 +268,7 @@ if '--same' in sys.argv:
     checkpoint='shared_prefs/video_tournament.xml'
     priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=37 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=38 ' in sh('dumpsys','package',PKG)
     time.sleep(5)
     assert not sh('pidof',PKG,check=False).strip()
     assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
@@ -279,7 +279,7 @@ if '--same' in sys.argv:
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
     assert 'old-request' not in priv('cat',checkpoint)
     screenshot('same-162.png')
-    note('Android package upgrade 1.2.13 -> 1.7.0, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    note('Android package upgrade 1.2.13 -> 1.7.1, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         # Run the actual reader on the AOSP runner. Only substitute package
         # resolution with the test shell's own UID and point it at two mock files.
@@ -462,6 +462,72 @@ tv_evidence "$since"
         note('Launcher-only TV fixture. Embedded playback plus covers verified without reconfiguring 2alt4.')
     sys.exit(0)
 
+if '--recovery' in sys.argv:
+    # Upgrade in place over a real 1.7.0 install. Model a failed restore on a
+    # now-obsolete catalog with an intact, separate 300-row network receipt.
+    old=next(Path('qa-stuck/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
+    adb('uninstall',PKG)
+    assert 'Success' in adb('install',old)
+    assert 'versionCode=37 ' in sh('dumpsys','package',PKG)
+    names=['2025_01_06','2alt2','2alt3','2alt4','2alt5']+['ALT'+str(i) for i in range(6,301)]
+    checkpoint=dict(id='interrupted-300',cat='before-update',orig=names[0],on=True,q=names,net=123,
+                    p='recover',o='2alt4',t='',meterRevision=3,nativeTv=True,
+                    rows=[[name,'pass',8000,'',8000,0] for name in names[:3]],
+                    msg='Не удалось восстановить обход. Проверьте Magisk и повторите восстановление. Предыдущая операция ещё выполняется.')
+    xml=ET.Element('map')
+    ET.SubElement(xml,'string',name='run').text=json.dumps(checkpoint,ensure_ascii=False)
+    priv('sh','-c','mkdir -p files shared_prefs && touch files/qa-video-fixture files/qa-interrupted files/qa-module-busy '
+         '&& printf 2alt4 >files/qa-selection && printf 2alt4 >files/qa-live && : >files/qa-events && echo '+
+         shlex.quote(ET.tostring(xml,encoding='unicode'))+' >shared_prefs/video_tournament.xml')
+    assert record()==checkpoint
+    assert 'Success' in adb('install','-r',QA)
+    assert 'versionCode=38 ' in sh('dumpsys','package',PKG) and record()==checkpoint
+    def interrupted_screen():
+        launch()
+        until(lambda:any(n.get('text')=='К проверке' for n in screen()),25,'Missing interrupted Home')
+        open_tests()
+        focus('Отменить тест',['DPAD_RIGHT']*3)
+        labels=[n.get('text','') for n in screen()]
+        assert 'Видеотест прерван' in labels and any('300/300' in l for l in labels),labels
+        assert not any('Этап 2 из 2' in l or 'Проверьте Magisk' in l for l in labels),labels
+    interrupted_screen()
+    assert not data('qa-events')
+    screenshot('interrupted-after-upgrade.png')
+    key('DPAD_CENTER')
+    tap('Вернуть настройки')
+    until(lambda:record().get('p')=='recover' and 'Модуль занят' in record().get('msg',''),12,'Busy retry was lost')
+    assert data('qa-events')=='busy restore-on 2alt4',data('qa-events')
+    sh('am','force-stop',PKG)
+    interrupted_screen()
+    key('DPAD_CENTER')
+    screenshot('interrupted-cancel.png')
+    tap('Назад')
+    assert record().get('p')=='recover'
+    tap('Отменить тест')
+    tap('Отменить тест')
+    until(lambda:any(n.get('text')=='Только видеотест' and n.get('focused')=='true' for n in screen()),20,'No D-pad focus after discard')
+    assert not record() and data('qa-selection')==data('qa-live')=='2alt4'
+    assert data('qa-events')=='busy restore-on 2alt4',data('qa-events')
+    screenshot('interrupted-dismissed.png')
+    # A busy FIRST trial never touched the service, so there is no rollback.
+    key('DPAD_CENTER'); tap('Запустить')
+    until(lambda:record().get('p')=='stopped',20,'First busy trial trapped in recovery')
+    assert not record()['o'] and not record()['rows']
+    assert data('qa-events').splitlines()==['busy restore-on 2alt4','busy try 2025_01_06'],data('qa-events')
+    priv('rm','files/qa-module-busy')
+    sh('am','force-stop',PKG); launch()
+    until(lambda:any(n.get('text')=='Открыть YouTube' for n in screen()),20,'Recovered Home unavailable')
+    open_tests(); tap('Только видеотест'); tap('Запустить')
+    until(lambda:record().get('p')=='playing',30,'Fresh player not started after discard')
+    v=record()
+    assert v['orig']=='2alt4' and v['o']==names[0] and not v['rows'] and len(v['q'])==300 and not v['catalogOnly'],v
+    time.sleep(2); key('HOME')
+    until(lambda:record().get('p')=='paused',25,'Home failed to pause new test')
+    assert data('qa-selection')==data('qa-live')=='2alt4'
+    assert data('qa-events').splitlines()==['busy restore-on 2alt4','busy try 2025_01_06','try 2025_01_06','restore-on 2025_01_06'],data('qa-events')
+    note('1.7.0 -> 1.7.1, obsolete checkpoint. Explicit retry busy, Back, cancel, automatic D-pad focus, busy first trial, fresh player with 300 saved ratings and 2alt4 restored. No network rerun.')
+    sys.exit(0)
+
 if '--covers' in sys.argv:
     priv('touch','files/qa-no-cover')
     launch()
@@ -480,7 +546,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.7.0',QA)]:
+    for version,apk in [('1.4.0',previous),('1.7.1',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')

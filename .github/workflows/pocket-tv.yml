@@ -46,6 +46,9 @@ jobs:
           - mode: native
             api: 34
             target: default
+          - mode: recovery
+            api: 34
+            target: default
           - mode: repair
             api: 34
             target: default
@@ -71,6 +74,15 @@ jobs:
         with:
           ref: 2f773ea86b63cd9afc3976533a94b7bc48d281c7
           path: qa-legacy
+      - uses: actions/checkout@v4
+        if: matrix.mode == 'recovery'
+        with:
+          ref: 89f16f871e59def3e254fd6d6e072029423d9c8c
+          path: qa-stuck
+      - name: Build 1.7.0 to exercise interrupted video upgrade
+        if: matrix.mode == 'recovery'
+        working-directory: qa-stuck/pocket-tv
+        run: ../gradlew assembleUpgradeQa
       - name: Build 1.2.13 for the same-strategy upgrade
         if: matrix.mode == 'same'
         working-directory: qa-legacy/pocket-tv
@@ -161,7 +173,7 @@ jobs:
       - uses: android-actions/setup-android@v4
       - uses: actions/checkout@v4
         with:
-          ref: de9a4265a5698bad46ea4fc23f31b1fe21b514cb
+          ref: 89f16f871e59def3e254fd6d6e072029423d9c8c
           path: qa-previous
       - name: Compare progress with the previous release
         run: sudo python3 pocket-tv/tests/test_progress_equivalence.py qa-previous/pocket-tv/src/main/assets/pocket_bridge.sh --measure
@@ -223,7 +235,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sv-pocket-1.7.0
+          name: sv-pocket-1.7.1
           path: |
             pocket-tv/build/outputs/apk/debug/*.apk
             pocket-tv/build/reports/

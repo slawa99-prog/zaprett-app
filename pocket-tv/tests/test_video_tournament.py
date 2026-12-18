@@ -471,8 +471,8 @@ if '--recovery' in sys.argv:
     assert 'versionCode=37 ' in sh('dumpsys','package',PKG)
     names=['2025_01_06','2alt2','2alt3','2alt4','2alt5']+['ALT'+str(i) for i in range(6,301)]
     checkpoint=dict(id='interrupted-300',cat='before-update',orig=names[0],on=True,q=names,net=123,
-                    p='recover',o='2alt4',t='',meterRevision=3,nativeTv=True,
-                    rows=[[name,'pass',8000,'',8000,0] for name in names[:3]],
+                    p='recover',o='2alt4',t='',meterRevision=3,nativeTv=True,webOnly=False,
+                    rows=[[name,'pass',ms,'',ms,0] for name,ms in zip(names,[12930,7987,19325])],
                     msg='Не удалось восстановить обход. Проверьте Magisk и повторите восстановление. Предыдущая операция ещё выполняется.')
     xml=ET.Element('map')
     ET.SubElement(xml,'string',name='run').text=json.dumps(checkpoint,ensure_ascii=False)

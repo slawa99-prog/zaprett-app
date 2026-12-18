@@ -215,6 +215,49 @@ class BridgeTest(unittest.TestCase):
         (session/'id').write_text('new\n')
         self.assertEqual('@@VIDEO changed', step('commit', 'old'))
 
+    def test_rollbacks_cannot_steal_a_live_lock_or_erase_completed_network_results(self):
+        names = ['2025_01_06', '2alt2', '2alt3', '2alt4'] + [f'ALT{i}' for i in range(5, 301)]
+        for old in (self.mod/'strategy').glob('*.sh'):
+            old.unlink()
+        for name in names:
+            (self.mod/'strategy'/(name+'.sh')).write_text('# test fixture\n')
+        (self.mod/'module.prop').write_text('id=zapret\nauthor=sevcator\nversion=v74-sv2\nversionCode=74\n')
+        selected = self.mod/'config/current-strategy'
+        selected.write_text('2alt4\n')
+        digest = next(l.split(' ',1)[1] for l in self.call('inspect').stdout.splitlines() if l.startswith('@@CATALOG_ID '))
+        session = self.base/'data/session'
+        session.mkdir(parents=True, exist_ok=True)
+        for key,value in {'id':'qa300','state':'completed','profile':'youtube','total':'300','catalog-id':digest}.items():
+            (session/key).write_text(value+'\n')
+        (session/'test.log').write_text(''.join(f'@@RESULT OK 4 4 4 4 4 4 {name}\n' for name in names))
+        report = self.call('poll').stdout
+        self.assertEqual(300, report.partition('@@LOGTAIL')[0].count('@@RESULT '))
+        lock = session.parent/'action.lock'
+        lock.mkdir()
+        token = pathlib.Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
+        boot = pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        owner = f'{os.getpid()} {token} {boot}\n'
+        (lock/'owner').write_text(owner)
+        def trial(action,original,target,catalog=digest):
+            return self.call('video-transition',action,'qa300',catalog,original,target,'direct',check=False)
+        for result in (trial('restore-on',names[0],'2alt4','old'), trial('restore-on',names[0],'2alt4'),
+                       trial('try','2alt4','2alt2')):
+            self.assertEqual(75,result.returncode)
+            self.assertIn('Предыдущая операция',result.stderr)
+        self.assertEqual(owner,(lock/'owner').read_text())
+        self.assertEqual('2alt4',selected.read_text().strip())
+        self.assertEqual(report,self.call('poll').stdout)
+        # Reboot with a recycled PID. Refuse an obsolete restore but accept a
+        # fresh direct trial bound to the current catalog and network receipt.
+        (lock/'owner').write_text(f'{os.getpid()} {token} previous-boot\n')
+        self.assertIn('@@VIDEO changed',trial('restore-on',names[0],'2alt4','old').stdout)
+        self.assertEqual('2alt4',selected.read_text().strip())
+        self.assertIn('@@VIDEO ready',trial('try','2alt4','2alt2').stdout)
+        self.assertIn('@@VIDEO restored',trial('restore-on','2alt4','2alt2').stdout)
+        self.assertEqual('2alt4',selected.read_text().strip())
+        self.assertEqual(report,self.call('poll').stdout)
+        self.assertNotIn('test',(self.mod/'calls').read_text().splitlines())
+
     def test_video_needs_results_from_the_current_version_and_edition(self):
         prop = self.mod / 'module.prop'
         def edition(code,label):

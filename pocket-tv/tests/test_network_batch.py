@@ -25,7 +25,7 @@ YOUTUBE = ['https://www.youtube.com', 'https://youtu.be', 'https://i.ytimg.com',
 def prepare(archive, patch, mod):
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == ARCHIVE_HASH
     assert hashlib.sha256(patch.read_bytes()).hexdigest() in (PATCH_HASH,
-        'c4714d41e326f52b64e8a79b78ca55ea64c823cad0c8cf68a9fdd34780af4c0d')
+        '66a0dc389fc6043a15cb07e9e7420b8e0f37848e951c889915489b0f93ff7c8f')
     with zipfile.ZipFile(archive) as z:
         for name in ['module.prop', 'common.sh', 'customize.sh', 'dnscrypt/dnscrypt.sh',
                      'service.sh', 'uninstall.sh', 'zapret/zapret.sh', CLI]:

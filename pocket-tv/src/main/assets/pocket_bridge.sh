@@ -144,8 +144,8 @@ catalog_id() {
     # Include the lists and settings controlling the measured path on SV.
     # Do not touch the 71/72 fingerprint or execute module code to read it.
     if grep -qx 'version=v7[34]-sv[12]' "$MOD/module.prop"; then
-        for f in "$MOD/config/interface-only" "$MOD/config/ipset-filter" "$MOD/config/quic-block" \
-                 "$MOD/list/"*.txt "$MOD/dnscrypt/cloaking-rules.txt" "$MOD/dnscrypt/blocked-names.txt"; do
+        for f in "$MOD/config/bypass-calls" "$MOD/config/interface-only" "$MOD/config/ipset-filter" "$MOD/config/quic-block" \
+                 "$MOD/list/"*.txt "$MOD/dnscrypt/cloaking-rules.txt" "$MOD/dnscrypt/blocked-names.txt" "$MOD/dnscrypt/blocked-ips.txt"; do
             [ ! -f "$f" ] || [ -L "$f" ] || set -- "$@" "$f"
         done
     fi
@@ -489,7 +489,7 @@ tv_switch() {
     fail 'Модуль не подтвердил режим TCP для YouTube. Возвращены прежние настройки.'
 }
 
-# Only for an explicit TV check. Compare the Google-specific TCP stanza,
+# For a TV check or a completed network rating. Compare the Google-specific TCP stanza,
 # never execute profile files. No paths or rule text leave the device.
 tv_profile_groups() (
     dir=$(catalog_directory)
@@ -789,6 +789,9 @@ poll() {
     poll_field ERROR "$SESSION/error"
     poll_field MODULE_VERSION "$SESSION/module-version"
     poll_field CATALOG_ID "$SESSION/catalog-id"
+    if [ "$state" = completed ] && [ -f "$SESSION/families" ] && [ ! -L "$SESSION/families" ]; then
+        grep -E '^@@FAMILY [1-9][0-9]{0,3} [A-Za-z0-9_.-]+$' "$SESSION/families" 2>/dev/null || :
+    fi
     grep -E '^@@(RESULT|TESTING) ' "$SESSION/test.log" 2>/dev/null || true
     printf '@@LOGTAIL\n'
     tail -n 35 "$SESSION/test.log" 2>/dev/null
@@ -1119,7 +1122,7 @@ sv_batch_stats() {
             case "$sv_one" in OK@*) sv_good=$((sv_good+1));; esac
             case "$sv_one" in
                 *@429) sv_limited=1 ;;
-                ERR@5??|ERR@|ERR@000) sv_transient=1 ;;
+                ERR@5??) sv_transient=1 ;;
             esac
             sv_code=${sv_one#*@}
             case "$sv_code" in
@@ -1270,7 +1273,7 @@ sv_net_setup() {
 
 # The line ranges below refer only to the pinned source. Also check the
 # generated hash and shell syntax before we stop the user's service.
-network_runner_hash=03e06d39c453b8699fcf426931453c90d540dd4095b00ac4085deb8c77702610
+network_runner_hash=fb97ed46ca15a84618f8df1fac63d2d5506aa5e7ca7abd6b0fa7ba05f84abe28
 sv_pins() {
     case "$(version_code "$MOD"):$(sed -n 's/^version=//p' "$MOD/module.prop")" in
         73:v73-sv1|74:v74-sv1)
@@ -1280,11 +1283,11 @@ sv_pins() {
             sv_net_pin=$network_runner_hash
             sv_restart_pin=$restart_runner_hash ;;
         74:v74-sv2)
-            sv_cli=b5502516932a0dad99b06c6a491a41d0d1fe4cc6099bb5237eb87146cbe58d80
-            sv_proc=df69c93d68520f39135115f0139d378027499858b5ff09fd93f831c4f54f53ba
+            sv_cli=81c25674416cfef46c7b8459ab23702c2bc08e61276f56aef8de5bc52dca4f98
+            sv_proc=d953dd1dca605e8e6ee1ee38e823482121dfe72911b2cf755539c39287a1d7fe
             sv_live=9f8bbe8f417372384d03b496b58d2251f57c494a1cb24ff74194fd5683b8b4c4
-            sv_net_pin=0cfce4e807475dea0ffb6661917a01d3b33e0d151df28a87085d8cedd1a962c2
-            sv_restart_pin=8f0359e5e2bbc28627af5856b44b8667f3cc78bd1c101608c9e60708a378ed0d ;;
+            sv_net_pin=a52af9175c0431344f112f1ac5d40d978fd91b279a520ed04768ee32c76c1123
+            sv_restart_pin=f075655fab583ac4caca1ad5fb3feb493eee30e4c0d5c121478bc48a40cf43c2 ;;
         *) return 1 ;;
     esac
 }
@@ -1331,7 +1334,7 @@ prepare_network_runner() (
         FNR>=1308 && FNR<=1416 { next }
         FNR==1422 { print "            sv_net_collect \"$_url_idx\" || { sv_net_invalid; return 1; }" }
         FNR>=1422 && FNR<=1428 { next }
-        FNR==1472 { print "        [ $((st_ok + st_err + st_unsup)) -eq $((SV_NET_HOSTS * 3)) ] || { sv_net_invalid; return 1; }" }
+        FNR==1472 { print "        [ $((st_ok + st_err + st_unsup)) -eq $((SV_NET_HOSTS * 3)) ] || { sv_net_invalid; return 1; }"; next }
         FNR>=1473 && FNR<=1515 { next }
         FNR==1516 { sub(/sv_term_child /,"sv_net_term "); print; next }
         FNR==1518 { print "        [ -n \"$sv_plan_saved\" ] || sv_net_clear"; next }
@@ -1457,7 +1460,14 @@ run_test() {
         write_state failed
     elif [ -f "$SESSION/cancel" ]; then write_state cancelled
     elif [ "$prepared" != 1 ]; then write_state failed
-    elif [ "$result" -eq 0 ] && complete_results; then write_state completed
+    elif [ "$result" -eq 0 ] && complete_results; then
+        # A missing or partial optional hint must never invalidate a network score.
+        if [ "$(value "$SESSION/profile")" = youtube ] && tv_profile_groups > "$SESSION/families.tmp" &&
+           grep -qx '@@PROFILE_END ok' "$SESSION/families.tmp"; then
+            sed -n 's/^@@PROFILE /@@FAMILY /p' "$SESSION/families.tmp" > "$SESSION/families"
+        fi
+        rm -f "$SESSION/families.tmp"
+        write_state completed
     else
         if grep -q '^! SV: incomplete network measurement' "$SESSION/test.log"; then
             printf 'Не удалось надёжно измерить одну из стратегий. Неполные результаты не участвуют в автовыборе.\n' > "$SESSION/error"

@@ -220,15 +220,20 @@ class BridgeTest(unittest.TestCase):
         def edition(code,label):
             prop.write_text(f'id=zapret\nauthor=sevcator\nversion={label}\nversionCode={code}\n')
             return next(l.split()[1] for l in self.call('inspect').stdout.splitlines() if l.startswith('@@CATALOG_ID '))
-        old_stock,old_sv,stock,sv = (edition(code,label) for code,label in
-            ((73,'v73'),(73,'v73-sv1'),(74,'v74'),(74,'v74-sv1')))
-        self.assertEqual(4, len({old_stock,old_sv,stock,sv}))
+        old_stock,old_sv,stock,sv,sv2 = (edition(code,label) for code,label in
+            ((73,'v73'),(73,'v73-sv1'),(74,'v74'),(74,'v74-sv1'),(74,'v74-sv2')))
+        self.assertEqual(5, len({old_stock,old_sv,stock,sv,sv2}))
+        mode=self.mod/'config/interface-only'
+        mode.write_text("wlan0")
+        self.assertNotEqual(sv2,edition(74,'v74-sv2'))
+        mode.unlink()
+        self.assertEqual(sv,edition(74,'v74-sv1'))
         session = self.base / 'data/session'
         session.mkdir(parents=True)
         for key,val in {'id':'old','state':'completed','profile':'youtube'}.items():
             (session/key).write_text(val+'\n')
         target = self.names[1]
-        for stale in (old_stock,old_sv,stock):
+        for stale in (old_stock,old_sv,stock,sv2):
             (session/'catalog-id').write_text(stale+'\n')
             self.assertEqual('@@VIDEO changed', self.call('video-transition','try','old',stale,'general',target).stdout.strip())
             self.assertFalse((self.mod/'calls').exists())

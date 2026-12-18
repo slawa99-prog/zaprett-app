@@ -4,6 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoScoreTest {
+    @Test fun networkReceiptOnlyProvidesAnOrderingHint() {
+        val s=PocketProtocol.test("""@@ID t
+@@STATE completed
+@@PROFILE youtube
+@@CATALOG_ID same
+@@TOTAL 3
+@@FAMILY 7 A
+@@FAMILY 7 B
+@@FAMILY 1001 C
+@@RESULT OK 4 4 4 4 4 4 A
+@@RESULT OK 4 4 4 4 4 4 B
+@@RESULT OK 4 4 4 4 4 4 C
+@@LOGTAIL
+@@FAMILY 7 C
+""")
+        val m=ModuleInfo("v74-sv1","running","A",listOf("A","B","C"),true,versionCode=74,catalogId="same")
+        assertEquals(listOf(7,7,0),s.results.map { it.videoFamily })
+        assertEquals(listOf("A","C","B"),VideoRank.order(VideoRank.candidates(s,m),s,m,null))
+        assertEquals(listOf("A","B","C"),s.ranked.map { it.name })
+    }
+
     @Test fun scheduleRotatesOnlyWithinTrustedTiersAndRetestsTheWinner() {
         val names = listOf("A","A_z2","B","C","D","E","F","ALT13","zero","skip")
         val m=ModuleInfo("v74-sv2","running","F",names,true,versionCode=74,catalogId="new")

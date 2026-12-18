@@ -83,10 +83,14 @@ internal object VideoRank {
         val buckets = base.groupBy { name -> scores.getValue(name).let { it.fraction to it.ok } }
         return buckets.values.flatMap { group ->
             val priority = listOfNotNull(m.selected, prev?.winner).distinct().filter { it in group }
-            val families = priority.mapTo(hashSetOf()) { it.removeSuffix("_z2") }
+            fun family(name: String): String {
+                val id = scores.getValue(name).videoFamily
+                return if (id in 1..1000) "profile/$id" else "name/" + name.removeSuffix("_z2")
+            }
+            val families = priority.mapTo(hashSetOf(), ::family)
             val rest = group.filterNot { it in priority }.sortedWith(
                 compareBy<String> { it in tried }.thenBy { previousIndex[it] ?: Int.MAX_VALUE })
-            val (unique, siblings) = rest.partition { families.add(it.removeSuffix("_z2")) }
+            val (unique, siblings) = rest.partition { families.add(family(it)) }
             priority + unique + siblings
         }
     }

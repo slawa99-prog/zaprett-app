@@ -49,7 +49,7 @@ def build(stock, runtime, output):
             needed(digest(changes[n])==expected, 'Native runtime digest mismatch for '+abi)
         for name,source in [('curl-LICENSE.txt','curl.txt'),('openssl-LICENSE.txt','openssl.txt')]:
             changes[META+name] = old.read(META+name if kind==SV73 else 'assets/licenses/'+source)
-        for name in ('v74-sv2.patch','COPYING-GPL-2.txt','LICENSE-upstream.txt','README.md','build.py'):
+        for name in ('v74-sv2.patch','COPYING-GPL-2.txt','LICENSE-upstream.txt','README.md','build.py','test_migration.py','test_recovery.py'):
             changes[META+name] = (HERE/name).read_bytes()
         changes[META+'build-curl.sh'] = (HERE/'../../scripts/build-curl.sh').read_bytes()
         # Preserve upstream paths, order, timestamps and Unix attrs. Reproducible new metadata.

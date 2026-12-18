@@ -14,7 +14,7 @@ data class BackendState(val module: ModuleInfo?, val test: TestSnapshot, val upd
 
 data class ProbeResult(
     val name: String, val status: String, val httpOk: Int, val httpTotal: Int,
-    val tls12Ok: Int, val tls12Total: Int, val tls13Ok: Int, val tls13Total: Int
+    val tls12Ok: Int, val tls12Total: Int, val tls13Ok: Int, val tls13Total: Int, val videoFamily: Int = 0
 ) {
     val ok get() = httpOk + tls12Ok + tls13Ok
     val total get() = httpTotal + tls12Total + tls13Total
@@ -100,13 +100,21 @@ object PocketProtocol {
         val main = output.substringBefore("@@LOGTAIL\n").replace(ansi, "")
         val lines = main.lines()
         fun field(key: String) = lines.lastOrNull { it.startsWith("@@$key ") }?.substringAfter(' ').orEmpty()
+        // Numeric equivalence hints only affect tie ordering. Never evaluate profile text.
+        val families = mutableMapOf<String,Int>()
+        for (line in lines) if (line.startsWith("@@FAMILY ")) {
+            val parts = line.split(' ', limit=3)
+            if (parts.size == 3 && safeName(parts[2])) {
+                parts[1].toIntOrNull()?.takeIf { it in 1..1000 }?.let { families[parts[2]] = it }
+            }
+        }
         val results = linkedMapOf<String, ProbeResult>()
         for (line in lines) {
             val match = resultLine.matchEntire(line.trimEnd('\r')) ?: continue
             val g = match.groupValues
             val n = (2..7).map { g[it].toIntOrNull() ?: -1 }
             if (!safeName(g[8]) || n.any { it !in 0..100000 } || n[0] > n[1] || n[2] > n[3] || n[4] > n[5]) continue
-            results[g[8]] = ProbeResult(g[8], g[1], n[0], n[1], n[2], n[3], n[4], n[5])
+            results[g[8]] = ProbeResult(g[8], g[1], n[0], n[1], n[2], n[3], n[4], n[5], families[g[8]] ?: 0)
         }
         val total = maxOf(field("TOTAL").toIntOrNull() ?: 0, results.size)
         return TestSnapshot(field("ID"), field("STATE").ifEmpty { "idle" }, total,

@@ -21,4 +21,6 @@
     python3 build.py zapret-pocket-official-74.zip Zapret-Pocket-v73-SV1.zip Zapret-Pocket-v74-SV2.zip
     python3 test_migration.py --module Zapret-Pocket-v74-SV2.zip --stock72 zapret-pocket-official-72.zip --stock73 zapret-pocket-official-73.zip --stock74 zapret-pocket-official-74.zip --sv73 Zapret-Pocket-v73-SV1.zip --sv74 Zapret-Pocket-v74-SV1.zip
 
+    python3 test_recovery.py Zapret-Pocket-v74-SV2.zip
+
 Сборщик сверяет SHA-256 исходных архивов. Установочные тесты подменяют системные команды и не меняют устройство. Лицензии и уведомления находятся рядом с патчем. Базовый проект [sevcator/zapret-pocket](https://github.com/sevcator/zapret-pocket).

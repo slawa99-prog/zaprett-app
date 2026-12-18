@@ -57,7 +57,7 @@
 +  case "$sv_code:$(sv_sum "$FINALMODPATH/system/bin/zapret")" in
 +    72:a70a9996defafdbf0e0a562c4c867973ba92fe7d69c1d01bb78e0b8f6833c348|72:31f713ba87bb678f5fd3e51ddffa19b71dff952013561246427074750e1c78b1|72:ecdbfc822795d3c783b136992d776659b28aff44128a22fb0375c041e838c3ab|72:4cd16297c33bb0144eb34e3e365fc94dc44c2ec6a6eaaa3f66b19d9ed72d836c) ;;
 +    73:a70a9996defafdbf0e0a562c4c867973ba92fe7d69c1d01bb78e0b8f6833c348|73:4cd16297c33bb0144eb34e3e365fc94dc44c2ec6a6eaaa3f66b19d9ed72d836c) ;;
-+    74:a70a9996defafdbf0e0a562c4c867973ba92fe7d69c1d01bb78e0b8f6833c348|74:4cd16297c33bb0144eb34e3e365fc94dc44c2ec6a6eaaa3f66b19d9ed72d836c|74:b5502516932a0dad99b06c6a491a41d0d1fe4cc6099bb5237eb87146cbe58d80) ;;
++    74:a70a9996defafdbf0e0a562c4c867973ba92fe7d69c1d01bb78e0b8f6833c348|74:4cd16297c33bb0144eb34e3e365fc94dc44c2ec6a6eaaa3f66b19d9ed72d836c|74:81c25674416cfef46c7b8459ab23702c2bc08e61276f56aef8de5bc52dca4f98) ;;
 +    *) abort "! v74-sv2: only verified v72/v73/v74 layouts can be upgraded; no downgrades." ;;
 +  esac
 +  sv_upgrading=1
@@ -170,9 +170,9 @@
 +done
 +
 +# Do not leave an incomplete tester staged for the next boot.
-+[ -f "$MODPATH/system/bin/zapret" ] && [ ! -L "$MODPATH/system/bin/zapret" ] && [ "$(sv_sum "$MODPATH/system/bin/zapret")" = "b5502516932a0dad99b06c6a491a41d0d1fe4cc6099bb5237eb87146cbe58d80" ] || abort "! Incomplete v74-sv2: system/bin/zapret"
-+[ -f "$MODPATH/sv-process.sh" ] && [ ! -L "$MODPATH/sv-process.sh" ] && [ "$(sv_sum "$MODPATH/sv-process.sh")" = "df69c93d68520f39135115f0139d378027499858b5ff09fd93f831c4f54f53ba" ] || abort "! Incomplete v74-sv2: sv-process.sh"
-+[ -f "$MODPATH/sv-settings.sh" ] && [ ! -L "$MODPATH/sv-settings.sh" ] && [ "$(sv_sum "$MODPATH/sv-settings.sh")" = "76ea7b53dc01a2bed9cc6cdce24aa6351f87c1f38c5610cc1d0ec94a647d9e54" ] || abort "! Incomplete v74-sv2: sv-settings.sh"
++[ -f "$MODPATH/system/bin/zapret" ] && [ ! -L "$MODPATH/system/bin/zapret" ] && [ "$(sv_sum "$MODPATH/system/bin/zapret")" = "81c25674416cfef46c7b8459ab23702c2bc08e61276f56aef8de5bc52dca4f98" ] || abort "! Incomplete v74-sv2: system/bin/zapret"
++[ -f "$MODPATH/sv-process.sh" ] && [ ! -L "$MODPATH/sv-process.sh" ] && [ "$(sv_sum "$MODPATH/sv-process.sh")" = "d953dd1dca605e8e6ee1ee38e823482121dfe72911b2cf755539c39287a1d7fe" ] || abort "! Incomplete v74-sv2: sv-process.sh"
++[ -f "$MODPATH/sv-settings.sh" ] && [ ! -L "$MODPATH/sv-settings.sh" ] && [ "$(sv_sum "$MODPATH/sv-settings.sh")" = "408951747dd7d0f093df241df0c56a7ad1c0ad119d37e708b7b8fa38a8403cd6" ] || abort "! Incomplete v74-sv2: sv-settings.sh"
 +[ -f "$MODPATH/zapret/zapret.sh" ] && [ ! -L "$MODPATH/zapret/zapret.sh" ] && [ "$(sv_sum "$MODPATH/zapret/zapret.sh")" = "9f8bbe8f417372384d03b496b58d2251f57c494a1cb24ff74194fd5683b8b4c4" ] || abort "! Incomplete v74-sv2: zapret/zapret.sh"
 +[ -f "$MODPATH/dnscrypt/dnscrypt.sh" ] && [ ! -L "$MODPATH/dnscrypt/dnscrypt.sh" ] && [ "$(sv_sum "$MODPATH/dnscrypt/dnscrypt.sh")" = "a3b8ba4b91b571159c556cc9c33de4bdfad72ef762359515bd0b222c0c367c5c" ] || abort "! Incomplete v74-sv2: dnscrypt/dnscrypt.sh"
 +[ -f "$MODPATH/sv-lists.sh" ] && [ ! -L "$MODPATH/sv-lists.sh" ] && [ "$(sv_sum "$MODPATH/sv-lists.sh")" = "a77ce5c60ace40ab0a3a2395b235d1709b76aa300de4190d138448acee746279" ] || abort "! Incomplete v74-sv2: sv-lists.sh"
@@ -674,9 +674,10 @@
 +            sv_drain dns || return 1
              cleanup_dnscrypt_firewall
              restore_dnscrypt_runtime_tweaks
-         fi
+-        fi
 -        if [ "$TEST_RESTORE_STACK" = "1" ]; then
-+        if [ "$SV_TWEAKS" = 1 ]; then restore_optional_network_tweaks; sv_rollback_done || return 1; fi;         if [ "$TEST_RESTORE_STACK" = 1 ]; then
++        fi; if [ "$SV_TWEAKS" = 1 ]; then restore_optional_network_tweaks; sv_rollback_done || return 1; fi
++        if [ "$TEST_RESTORE_STACK" = 1 ]; then
              echo "- Restoring previously running service stack"
 -            start_service >/dev/null 2>&1 || echo "! Failed to restore service stack automatically"
 +            if [ "$(current_strategy)" != "$TEST_PREVIOUS_STRATEGY" ] ||
@@ -1192,7 +1193,7 @@
 +}
 --- /dev/null
 +++ b/sv-process.sh
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,362 @@
 +# Source after upstream common.sh; the APK verifies the exact bytes of common.sh.
 +# A PID/comm by itself does not identify a module process. Every destructive
 +# signal is checked again against procfs identity, including the start tick.
@@ -1384,7 +1385,8 @@
 +    rm -f "$f"
 +)
 +sv_rollback_done() {
-+    for f in "$STATE_DIR/"*.state; do
++    for key in cc qdisc wmem_max rmem_max backlog mtu_probing ss_idle ct_max route_localnet; do
++        f="$STATE_DIR/$key.state"
 +        [ ! -f "$f" ] || { echo "! Pending network rollback: ${f##*/}" >&2; return 1; }
 +    done
 +    return 0
@@ -1591,7 +1593,7 @@
 +        trap 'rm -f "$tmp"' 0
 +        printf '%s\n' "$cur" > "$tmp" && mv -f "$tmp" "$file" || exit 1
 +        settings put global "$key" "$want" >/dev/null 2>&1
-+        [ "$(settings get global "$key" 2>/dev/null)" = "$want" ] || { rm -f "$file"; exit 1; }
++        [ "$(settings get global "$key" 2>/dev/null)" = "$want" ] || exit 1
 +        exit 0
 +    fi
 +    [ -f "$file" ] || exit 0

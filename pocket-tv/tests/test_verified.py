@@ -108,6 +108,7 @@ def verify(mod):
             runner=folder/'derived.sh'
             subprocess.run(['sh',g,runner],env=env,check=True)
             if src == net.GENERATOR:
+                assert 'sv_skip_native ' not in runner.read_text()
                 code=net.functions(runner.read_text()).replace('/proc/net/netfilter/nfnetlink_queue','queue')
                 for checks in [PROBES,QUEUE]:
                     subprocess.run(['sh','-c',code+checks],cwd=folder,check=True,timeout=35)

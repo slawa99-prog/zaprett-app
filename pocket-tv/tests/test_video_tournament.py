@@ -524,7 +524,10 @@ if '--recovery' in sys.argv:
     assert not v['rows'] and not v['o'] and v['orig']=='2alt4' and len(v['q'])==300,v
     assert data('qa-selection')==data('qa-live')=='2alt4'
     assert data('qa-events').splitlines()[-2:]==['timeout try 2025_01_06','restore-on 2025_01_06'],data('qa-events')
-    tap('Только видеотест'); tap('Продолжить')
+    def resume_focused():
+        return any(n.get('text')=='Продолжить видеотест' and n.get('focused')=='true' for n in screen())
+    until(resume_focused,20,'D-pad not on Resume after timeout')
+    key('DPAD_CENTER'); tap('Продолжить')
     until(lambda:record().get('p')=='playing',30,'Fresh player not started after resume')
     v=record()
     assert v['orig']=='2alt4' and v['o']==names[0] and not v['rows'] and len(v['q'])==300 and not v['catalogOnly'],v
@@ -532,6 +535,30 @@ if '--recovery' in sys.argv:
     until(lambda:record().get('p')=='paused',25,'Home failed to pause new test')
     assert data('qa-selection')==data('qa-live')=='2alt4'
     assert data('qa-events').splitlines()==['busy restore-on 2alt4','busy try 2025_01_06','timeout try 2025_01_06','restore-on 2025_01_06','try 2025_01_06','restore-on 2025_01_06'],data('qa-events')
+    # Load a matching 1.7.2-shaped checkpoint on the same boot/network:
+    # one real pass and three unconfirmed starts, then a lost fifth switch.
+    sh('am','force-stop',PKG)
+    prior=record()
+    q=prior['q']
+    measured=[[q[0],'pass',14035,'',14035,0]]+[[n,'no_start',0,'',0,0] for n in q[1:4]]
+    prior.update(p='recover',o=q[4],nativeTv=True,webOnly=False,rows=measured,
+                 msg='Возврат настроек не завершён. Модуль занят.')
+    xml=ET.Element('map')
+    ET.SubElement(xml,'string',name='run').text=json.dumps(prior,ensure_ascii=False)
+    priv('sh','-c','touch files/qa-module-timeout && echo '+
+         shlex.quote(ET.tostring(xml,encoding='unicode'))+' >shared_prefs/video_tournament.xml')
+    interrupted_screen()
+    key('DPAD_CENTER'); tap('Вернуть настройки')
+    until(resume_focused,20,'Matching recovery did not offer to resume')
+    assert record()['rows']==measured and record()['q']==q and not record()['o']
+    screenshot('timeout-resume.png')
+    key('DPAD_CENTER'); tap('Продолжить')
+    until(lambda: data('qa-events').splitlines()[-2:]==['timeout try '+q[4],'restore-on '+q[4]]
+          and record().get('p')=='paused',25,'Did not retry the unmeasured fifth switch')
+    assert record()['rows']==measured and record()['q']==q and not record()['o']
+    assert data('qa-selection')==data('qa-live')=='2alt4'
+    until(resume_focused,20,'Resume not focused after fifth switch timed out')
+    note('One pass and three missing starts retained across restart, recovery and another timeout. Retry index 5/300. Original restored.')
     note('1.7.0 -> 1.7.3, obsolete checkpoint. Explicit retry busy, Back, cancel, automatic D-pad focus, busy first trial, timeout, rollback, resume the same candidate, fresh player with 300 saved ratings and 2alt4 restored. No network rerun.')
     sys.exit(0)
 

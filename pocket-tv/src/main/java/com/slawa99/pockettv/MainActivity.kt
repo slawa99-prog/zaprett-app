@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private val backStack = mutableListOf<Int>()
     private var followRepair = false
     private var focusFreshVideo = false
+    private var followVideoReturn = false
     private val focusByPage = mutableMapOf<Int, String>()
     private val selectionByPage = mutableMapOf<Int, Int>()
     // A video-only retest reuses the network session ID and may elect the same winner.
@@ -65,6 +66,7 @@ class MainActivity : Activity() {
         list?.let { selectionByPage[page] = it.selectedItemPosition.coerceAtLeast(0) }
     }
     private fun focusNavigation() {
+        followVideoReturn = false
         followRepair = false
         rememberPosition()
         navigationButton().requestFocus()
@@ -344,7 +346,10 @@ class MainActivity : Activity() {
     private fun showPage(index: Int, remember: Boolean = true) {
         if (remember && index != page) { rememberPosition(); backStack.add(page) }
         if (index != 5) followRepair = false
-        if (index != page) focusFreshVideo = false
+        if (index != page) {
+            followVideoReturn = false
+            focusFreshVideo = false
+        }
         if (page == 5 && index != page && app.checkingRepair) app.cancelRepairCheck()
         page = index.coerceIn(0, 8)
         health = null
@@ -1068,6 +1073,24 @@ class MainActivity : Activity() {
             visible("video_only", !s.active && !videoBusy)
             visible("cancel", s.active || videoBusy)
             controls["video_only"]?.text = if (paused) "Продолжить видеотест" else "Только видеотест"
+            // When Stop disappears, Android may move focus into the 300-row
+            // list. Wait for the state refresh that follows a rollback before
+            // offering Resume once. Never start a new test from a refresh.
+            if (vr?.phase == "restore" && !vr.repair) {
+                followVideoReturn = !nav.contains(previousFocus)
+            } else if (vr?.phase != "paused") {
+                followVideoReturn = false
+            } else if (followVideoReturn && idle) {
+                controls["video_only"]?.let { button ->
+                    button.post {
+                        if (!followVideoReturn || !resumed || app.video.run !== vr ||
+                            !app.changesAllowed || controls["video_only"] !== button) return@post
+                        followVideoReturn = false
+                        if (paused && button.isShown && button.isEnabled &&
+                            app.video.canResume(app.snapshot, app.module, videoNetwork())) button.requestFocus()
+                    }
+                }
+            }
             progressTitle?.text = when {
                 // A stale catalog excludes the marks, not the interrupted state.
                 recovering -> if (vr?.repair == true) "Проверка прервана" else "Видеотест прерван"
@@ -1114,7 +1137,7 @@ class MainActivity : Activity() {
                     videoBusy && run != null -> if (run.passCount >= VideoRank.MIN_PASSES)
                         "Завершаем группу и сравниваем время запуска."
                         else "${run.playerLabel}  ·  ${VideoRank.MIN_PASSES} стратегий с видео 20 с подряд и обложками."
-                    paused -> "Продолжите видеотест с последней непроверенной стратегии."
+                    paused -> "Нажмите «Продолжить видеотест». Уже проверенные стратегии пропустим."
                     run?.legacyFrameGap == true -> if(run.catalogOnly) "Сохранён прежний выбор."
                         else "Проверять сеть заново не нужно."
                     run?.phase == "stopped" && run.unmeasured > 0 ->
@@ -1412,7 +1435,7 @@ class MainActivity : Activity() {
                     append("«Вернуть настройки» восстановит состояние до проверки.")
                     if (!interrupted.repair && app.video.matches(app.snapshot, app.module) &&
                         interrupted.currentFor(app.video.bootStamp, videoNetwork())) {
-                        append(" После возврата можно будет продолжить с сохранёнными замерами через «Только видеотест».")
+                        append(" После возврата выберите «Продолжить видеотест», чтобы сохранить замеры.")
                     }
                     append("\n\n")
                 }

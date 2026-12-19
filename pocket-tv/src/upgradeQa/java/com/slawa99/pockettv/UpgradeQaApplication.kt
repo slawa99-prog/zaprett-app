@@ -159,6 +159,11 @@ private class QaVideoBackend(private val dir: File) : PocketBackend {
     }
     override fun log()=""
     override fun videoTransition(action:String,session:String,catalog:String,original:String,target:String,direct:Boolean):String {
+        if (action == "try" && File(dir,"qa-stop-failed").delete()) {
+            trace("stop-failed $action $target")
+            throw RootCommandFailure("Не удалось остановить службу.",
+                "Root command: video-transition; exit: 76\n@@VIDEO_STOP_FAILURE serial processes deadline", 76)
+        }
         if (action == "try" && File(dir,"qa-module-timeout").delete()) {
             trace("timeout $action $target")
             throw RootCommandFailure("Нет ответа модуля.",

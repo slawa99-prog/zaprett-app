@@ -268,7 +268,7 @@ if '--same' in sys.argv:
     checkpoint='shared_prefs/video_tournament.xml'
     priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=40 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=41 ' in sh('dumpsys','package',PKG)
     time.sleep(5)
     assert not sh('pidof',PKG,check=False).strip()
     assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
@@ -279,7 +279,7 @@ if '--same' in sys.argv:
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
     assert 'old-request' not in priv('cat',checkpoint)
     screenshot('same-162.png')
-    note('Android package upgrade 1.2.13 -> 1.7.3, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    note('Android package upgrade 1.2.13 -> 1.7.4, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         # Run the actual reader on the AOSP runner. Only substitute package
         # resolution with the test shell's own UID and point it at two mock files.
@@ -481,7 +481,7 @@ if '--recovery' in sys.argv:
          shlex.quote(ET.tostring(xml,encoding='unicode'))+' >shared_prefs/video_tournament.xml')
     assert record()==checkpoint
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=40 ' in sh('dumpsys','package',PKG) and record()==checkpoint
+    assert 'versionCode=41 ' in sh('dumpsys','package',PKG) and record()==checkpoint
     def interrupted_screen():
         launch()
         until(lambda:any(n.get('text')=='К проверке' for n in screen()),25,'Missing interrupted Home')
@@ -535,17 +535,19 @@ if '--recovery' in sys.argv:
     until(lambda:record().get('p')=='paused',25,'Home failed to pause new test')
     assert data('qa-selection')==data('qa-live')=='2alt4'
     assert data('qa-events').splitlines()==['busy restore-on 2alt4','busy try 2025_01_06','timeout try 2025_01_06','restore-on 2025_01_06','try 2025_01_06','restore-on 2025_01_06'],data('qa-events')
-    # Load a matching 1.7.2-shaped checkpoint on the same boot/network:
-    # one real pass and three unconfirmed starts, then a lost fifth switch.
+    # Load the 1.7.3 interruption pattern without replacing real user data.
+    # Four passes, one missing measurement and five missing starts.
     sh('am','force-stop',PKG)
     prior=record()
     q=prior['q']
-    measured=[[q[0],'pass',14035,'',14035,0]]+[[n,'no_start',0,'',0,0] for n in q[1:4]]
-    prior.update(p='recover',o=q[4],nativeTv=True,webOnly=False,rows=measured,
+    starts={1:20836,5:9489,6:9431,8:9853}
+    measured=[[n,'pass',starts[i],'',starts[i],0] if i in starts
+              else [n,'unmeasured' if i==7 else 'no_start',0,'',0,0] for i,n in enumerate(q[:10])]
+    prior.update(p='recover',o=q[10],nativeTv=True,webOnly=False,rows=measured,
                  msg='Возврат настроек не завершён. Модуль занят.')
     xml=ET.Element('map')
     ET.SubElement(xml,'string',name='run').text=json.dumps(prior,ensure_ascii=False)
-    priv('sh','-c','touch files/qa-module-timeout && echo '+
+    priv('sh','-c','touch files/qa-stop-failed && echo '+
          shlex.quote(ET.tostring(xml,encoding='unicode'))+' >shared_prefs/video_tournament.xml')
     interrupted_screen()
     key('DPAD_CENTER'); tap('Вернуть настройки')
@@ -553,13 +555,14 @@ if '--recovery' in sys.argv:
     assert record()['rows']==measured and record()['q']==q and not record()['o']
     screenshot('timeout-resume.png')
     key('DPAD_CENTER'); tap('Продолжить')
-    until(lambda: data('qa-events').splitlines()[-2:]==['timeout try '+q[4],'restore-on '+q[4]]
-          and record().get('p')=='paused',25,'Did not retry the unmeasured fifth switch')
+    until(lambda: data('qa-events').splitlines()[-2:]==['stop-failed try '+q[10],'restore-on '+q[10]]
+          and record().get('p')=='paused',25,'Did not retry the unmeasured eleventh switch')
     assert record()['rows']==measured and record()['q']==q and not record()['o']
     assert data('qa-selection')==data('qa-live')=='2alt4'
-    until(resume_focused,20,'Resume not focused after fifth switch timed out')
-    note('One pass and three missing starts retained across restart, recovery and another timeout. Retry index 5/300. Original restored.')
-    note('1.7.0 -> 1.7.3, obsolete checkpoint. Explicit retry busy, Back, cancel, automatic D-pad focus, busy first trial, timeout, rollback, resume the same candidate, fresh player with 300 saved ratings and 2alt4 restored. No network rerun.')
+    assert 'остановить прежнюю службу' in record()['msg'] and 'network' not in data('qa-events').splitlines()
+    until(resume_focused,20,'Resume not focused after failed stop')
+    note('Four passes and six missing measurements retained through recovery and stop deadline. Retry index 11/300. Original restored.')
+    note('1.7.0 -> 1.7.4, obsolete checkpoint. Explicit retry busy, Back, cancel, automatic D-pad focus, busy first trial, timeout, rollback, resume the same candidate, fresh player with 300 saved ratings and 2alt4 restored. No network rerun.')
     sys.exit(0)
 
 if '--covers' in sys.argv:
@@ -580,7 +583,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.7.3',QA)]:
+    for version,apk in [('1.4.0',previous),('1.7.4',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')

@@ -81,6 +81,8 @@ class RootBackend(private val context: Context, private val timings: (String) ->
         val timeout = if (action.startsWith("restore-")) 280L else 240L
         val out = run("video-transition", action, session, catalog, original, target,
             if (direct) "direct" else "ranked", "timings", timeout = timeout)
+        if (out.lineSequence().any { it == "@@VIDEO_STOP_RETRY processes" })
+            timings("$target · Остановка процессов заняла более 60 с. Повторная остановка завершена.")
         videoWaitDetails(out)?.let { timings("$target · $it") }
         videoTimings(out)?.let { timings("$target · $it") }
         return videoReply(action, target, out)

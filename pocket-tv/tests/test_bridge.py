@@ -166,6 +166,37 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(['strategy','restart'],(self.mod/'calls').read_text().splitlines())
         self.assertEqual('ALT\n',choice.read_text())
 
+    def test_interrupted_shutdown_rolls_back_without_scoring_or_committing(self):
+        trial=self.trial_fixture()
+        script=self.base/'pinned.sh'
+        # Stub the generator and the module, keeping the real trial lock,
+        # temporary choice, status protocol, exit handling and rollback.
+        script.write_text(script.read_text().replace('video_trial_start() (', """
+prepare_restart_runner() (
+    cat > "$1" <<'STALLED'
+mkdir "$SV_RESTART_DIR/first"
+echo processes > "$SV_RESTART_DIR/first/phase"
+touch "$SV_RESTART_DIR/stopping" "$SV_RESTART_DIR/first/expired"
+exit 1
+STALLED
+)
+video_trial_start() ("""))
+        choice=self.mod/'config/current-strategy'
+        choice.write_bytes(b'general')
+        for action in ('try','commit'):
+            res=trial(action)
+            self.assertEqual(76,res.returncode,res.stderr)
+            self.assertIn('@@VIDEO_STOP_FAILURE first processes deadline',res.stdout)
+            self.assertNotIn('@@VIDEO ',res.stdout)
+            self.assertFalse((self.base/'data/action.lock').exists())
+            if action=='try':
+                self.assertEqual(b'general',choice.read_bytes())
+            else:
+                self.assertEqual('ALT',choice.read_text().strip())
+        # A fresh recovery cannot commit the interrupted target.
+        self.assertIn('@@VIDEO restored',self.trial_fixture()('restore-on').stdout)
+        self.assertEqual('general',choice.read_text().strip())
+
     def test_trial_never_restores_over_an_external_change(self):
         trial=self.trial_fixture()
         choice=self.mod/'config/current-strategy'

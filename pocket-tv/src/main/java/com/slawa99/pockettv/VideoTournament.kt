@@ -483,8 +483,10 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         store(v); pending = true; changed(false)
         worker.execute {
             var timedOut = false
+            var stopFailed = false
             val outcome = try { command(action,v,name) } catch(e:Exception) {
                 timedOut = e is RootCommandFailure && e.timedOut
+                stopFailed = e is RootCommandFailure && e.exitCode == 76
                 val detail = (e.message ?: "Нет ответа модуля.").take(260)
                 if (e is RootCommandFailure && e.exitCode == 75) "busy: $detail" else "error: $detail"
             }
@@ -493,8 +495,10 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
                 // A missing switch reply is neither a failed clip nor a confirmed
                 // winner. Roll back, keep completed rows and retry this step on
                 // resume. An explicit Stop while pending still takes precedence.
-                if (timedOut && action in setOf("try","commit") && stopping.isEmpty()) {
-                    stop("Не дождались ответа модуля для $name. Видеотест приостановлен.", true)
+                if ((timedOut || stopFailed) && action in setOf("try","commit") && stopping.isEmpty()) {
+                    val reason = if (stopFailed) "Не удалось остановить прежнюю службу перед включением $name."
+                        else "Не дождались ответа модуля для $name."
+                    stop("$reason Видеотест приостановлен.", true)
                     return@post
                 }
                 // The bridge refuses a busy try/commit before changing anything.

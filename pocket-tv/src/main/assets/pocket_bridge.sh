@@ -67,7 +67,7 @@ idle_required() {
             if ($i ~ /(^|\/)(busybox|toybox)$/ && $(i+1) ~ /^(ash|sh)$/) i++
             if ($i ~ /(^|\/)(sh|ash|bash|mksh)$/) i++
             if (($i==cli || (index($i,net)==1 && $i~/\/test[.]sh$/)) && $(i+1)=="test") testing=1
-            if ($i==boot || ((index($i,trial)==1 && $i~/\/restart[.]sh$/) && $(i+1)=="restart") || ($i==cli && ($(i+1)=="start" || $(i+1)=="restart"))) starting=1
+            if ($i==boot || ((index($i,trial)==1 && $i~/\/restart[.]sh$/) && $(i+1)~/^(restart|sv-stop-worker|sv-safe-stop)$/) || ($i==cli && ($(i+1)=="start" || $(i+1)=="restart"))) starting=1
         }
         END { if (testing) print "test"; else if (starting) print "start" }')
     case "$pending" in
@@ -1287,7 +1287,7 @@ sv_pins() {
             sv_proc=d953dd1dca605e8e6ee1ee38e823482121dfe72911b2cf755539c39287a1d7fe
             sv_live=9f8bbe8f417372384d03b496b58d2251f57c494a1cb24ff74194fd5683b8b4c4
             sv_net_pin=a52af9175c0431344f112f1ac5d40d978fd91b279a520ed04768ee32c76c1123
-            sv_restart_pin=07a9a649afc235fa497c1392f23051a8f229e3157b3b452d31b26f20171bd87d ;;
+            sv_restart_pin=efb5a9a98e7425ae6c089712a9b7ef5115dc936c01e273fc146b628e7c32e356 ;;
         *) return 1 ;;
     esac
 }
@@ -1599,6 +1599,98 @@ sv_elapsed() {
         [ "$sv_seconds" = "$2" ] && [ "1${sv_now#*.}" -ge "1${1#*.}" ]
     }
 }
+# Run *only* the previous service's shutdown in a private session. The
+# control shell, new services and real module processes never join it.
+# Do not leave a sleep holding su's pipes or wait for it on the fast path.
+sv_stop_leader() {
+    sp_pid=$1; sp_expected=$2
+    case "$sp_pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    IFS= read -r sp_stat < "/proc/$sp_pid/stat" || return 1
+    set -- ${sp_stat##*) }
+    [ "$#" -ge 20 ] && [ "$3" = "$sp_pid" ] && [ "$4" = "$sp_pid" ] &&
+        [ "$1" != Z ] && [ -n "${20}" ] && [ "${20}" = "${sp_expected:-${20}}" ] || return 1
+    sp_tick=${20}
+}
+sv_stop_watch() {
+    sw_pid=$1; sw_tick=$2; sw_start=$3
+    # Require our own membership too. The group number cannot be reused
+    # while we are still in it, even if the worker exits during this check.
+    while sleep 3; do
+        [ -d "$sw_dir" ] && [ ! -f "$sw_dir/done" ] || return 0
+        sv_stop_leader "$sw_pid" "$sw_tick" || return 0
+        sv_elapsed "$sw_start" 60 || continue
+        IFS= read -r sw_stat < /proc/self/stat || return 1
+        set -- ${sw_stat##*) }
+        [ "$3" = "$sw_pid" ] && [ "$4" = "$sw_pid" ] || return 1
+        sv_stop_leader "$sw_pid" "$sw_tick" && [ ! -f "$sw_dir/done" ] || return 0
+        : > "$sw_dir/expired" || return 1
+        kill -KILL "-$sw_pid"
+        return 1
+    done
+}
+sv_stop_worker() {
+    case "$1" in first|serial) ;; *) return 1 ;; esac
+    sw_dir="$SV_RESTART_DIR/$1"
+    sv_stop_leader "$$" "" && read -r sw_start sw_rest < /proc/uptime || return 1
+    printf '%s\n' "$$" > "$sw_dir/leader" || return 1
+    if [ "$1" = serial ]; then
+        sv_snapshot() { sv_serial_snapshot "$1"; }
+        sv_request_stop() { for st_item in "$@"; do sv_signal TERM "$st_item"; done; }
+    fi
+    sv_stop_watch "$$" "$sp_tick" "$sw_start" </dev/null >/dev/null 2>&1 &
+    stop_module_service || return 1
+    if [ -n "$sv_d" ]; then
+        printf '%s %s %s %s\n' "$sv_a" "$sv_b" "$sv_c" "$sv_d" > "$SV_RESTART_DIR/stop" || :
+    fi
+    : > "$sw_dir/done"
+}
+sv_stop_group_live() {
+    # After an expiry, wait for the private group to drain under the
+    # original action lock. Android may still be reaping defunct tasks.
+    for sg_proc in /proc/[0-9]*/stat; do
+        IFS= read -r sg_line < "$sg_proc" 2>/dev/null || continue
+        set -- ${sg_line##*) }
+        [ "$3" = "$sg_id" ] && [ "$4" = "$sg_id" ] && [ "$1" != Z ] && [ "$1" != X ] && return 0
+    done
+    return 1
+}
+sv_guarded_stop() {
+    if [ -z "$SV_STOP_SHELL" ] || ! command -v setsid >/dev/null 2>&1; then
+        stop_module_service || return 1
+        if [ -n "$sv_d" ]; then
+            printf '%s %s %s %s\n' "$sv_a" "$sv_b" "$sv_c" "$sv_d" > "$SV_RESTART_DIR/stop" || :
+        fi
+        return 0
+    fi
+    : > "$SV_RESTART_DIR/stopping" || return 1
+    for sg_attempt in first serial; do
+        sg_dir="$SV_RESTART_DIR/$sg_attempt"
+        mkdir "$sg_dir" || return 1
+        if setsid "$SV_STOP_SHELL" "$0" sv-stop-worker "$sg_attempt" </dev/null &&
+           [ -f "$sg_dir/done" ] && [ ! -f "$sg_dir/expired" ]; then
+            if [ "$sg_attempt" = serial ]; then
+                [ ! -e "$MODPATH/disable" ] && [ ! -e "$MODPATH/remove" ] &&
+                    [ ! -L "$CURRENT_STRATEGY_FILE" ] && [ -f "$CURRENT_STRATEGY_FILE" ] &&
+                    [ "$(cat "$CURRENT_STRATEGY_FILE")" = "$SV_STOP_TARGET" ] || return 1
+            fi
+            rm -f "$SV_RESTART_DIR/stopping" || return 1
+            return 0
+        fi
+        [ -s "$sg_dir/leader" ] && read -r sg_id < "$sg_dir/leader" || return 1
+        case "$sg_id" in ''|*[!0-9]*|0|1) return 1 ;; esac
+        while sv_stop_group_live; do sleep 1 || return 1; done
+        # A single fresh serial pass only for an interrupted process scan.
+        # Never retry a failed rollback, selection, start or readiness check.
+        [ "$sg_attempt" = first ] && [ -f "$sg_dir/expired" ] &&
+            read -r sg_phase < "$sg_dir/phase" && [ "$sg_phase" = processes ] &&
+            [ ! -e "$MODPATH/disable" ] && [ ! -e "$MODPATH/remove" ] &&
+            [ -n "$SV_STOP_TARGET" ] && [ -f "$CURRENT_STRATEGY_FILE" ] &&
+            [ ! -L "$CURRENT_STRATEGY_FILE" ] && [ "$(cat "$CURRENT_STRATEGY_FILE")" = "$SV_STOP_TARGET" ] || return 1
+    done
+    return 1
+}
+if [ "$1" = sv-stop-worker ]; then sv_stop_worker "$2"; exit $?; fi
+
 sv_poll_stop() (
     set -f
     # Keep the five-second grace even on shells that round sleeps to zero.
@@ -1710,7 +1802,7 @@ sv_prepare_connected() {
 }
 # SV_RESTART_END
 
-restart_runner_hash=589bffe354d0d04ae7600773bbd25bd41c18e609b02272b621da75b28e877845
+restart_runner_hash=cbedd0e0e40a0f6c74b39c31e21b75844ec3ccdae821cad7b578f3c7546e52f4
 prepare_restart_runner() (
     [ "$(version_code "$MOD")" = 74 ] && sv_pins && grep -qx 'version=v74-sv[12]' "$MOD/module.prop" || exit 1
     for part in "$MOD" "$MOD/system" "$MOD/system/bin" "$CLI" "$MOD/zapret" "$MOD/dnscrypt" \
@@ -1735,23 +1827,52 @@ prepare_restart_runner() (
         FILENAME==ARGV[2] {
             if ($0=="sv_snapshot() {") { copy=1; sub(/^sv_snapshot/, "sv_serial_snapshot") }
             if ($0=="sv_drain() (") copy=2
-            if ($0=="stop_module_service() {" && sv2) copy=3
+            if ($0=="stop_module_service() {") copy=3
+            # On the pinned sv2 source an absent backup is a no-op. Avoid
+            # launching a subshell and a command substitution per empty slot.
+            if ($0=="restore_managed_sysctl() (" && sv2) {
+                serial=serial "restore_managed_sysctl() {\n    [ -f \"$STATE_DIR/$1.state\" ] || return 0\n    sv_restore_saved \"$@\"\n}\n"
+                copy=4; sub(/^restore_managed_sysctl/, "sv_restore_saved")
+            }
+            if (copy==3 && $0=="    sv_drain all || return 1")
+                serial=serial "    [ -z \"$sw_dir\" ] || echo processes > \"$sw_dir/phase\"\n"
+            if (copy==3 && ($0=="    sv_clean_tables" || $0=="    cleanup_all_firewall"))
+                serial=serial "    [ -z \"$sw_dir\" ] || echo tables > \"$sw_dir/phase\"\n"
+            if (copy==3 && $0=="    restore_dnscrypt_runtime_tweaks")
+                serial=serial "    [ -z \"$sw_dir\" ] || echo settings > \"$sw_dir/phase\"\n"
             if (copy==2 && $0=="        for item in $list; do sv_signal TERM \"$item\"; done") {
                 serial=serial "        sv_request_stop $list\n        if ! sv_poll_stop $list; then\n"
                 next
             }
             if (copy==2 && $0=="        done") { serial=serial "        done\n        fi\n"; next }
+            # These four paths are exactly sv_pid_path from the two
+            # pinned modules. Batch the unlinks only after the final scan.
+            if (copy==2 && $0=="    roles=\"resolver dns\"; [ \"$kind\" != all ] || roles=\"runner engine resolver dns\"") {
+                serial=serial "    if [ \"$kind\" = all ]; then\n"
+                serial=serial "        rm -f \"$ZAPRET_PID_FILE\" \"$NFQWS_PID_FILE\" \"$DNSCRYPT_SUP_PID_FILE\" \"$DNSCRYPT_PID_FILE\"\n"
+                serial=serial "        exit $?\n    fi\n"
+            }
             # On sv2 the original guard checks every pending state file.
             # Skip nine empty restore calls only if the guard is already clear.
-            if (copy==3 && $0=="    restore_dnscrypt_runtime_tweaks")
+            if (copy==3 && sv2 && $0=="    restore_dnscrypt_runtime_tweaks")
                 serial=serial "    if ! sv_rollback_done 2>/dev/null; then\n"
             if (copy) serial=serial $0 "\n"
-            if (copy==3 && $0=="    restore_optional_network_tweaks")
+            if (copy==3 && sv2 && $0=="    restore_optional_network_tweaks")
                 serial=serial "    fi\n"
             if ($0=="}" || $0==")") copy=0
             next
         }
-        FNR==26 { printf "%s%s",serial,helpers }
+        # Both module migrations call this function. Do not fork rm
+        # twice per missing legacy file. Still remove dangling links.
+        FILENAME==ARGV[3] {
+            if ($0=="cleanup_deprecated_layout() {") cleanup=1
+            if (cleanup && $0=="        rm -f \"$path\"")
+                serial=serial "        [ -e \"$path\" ] || [ -L \"$path\" ] || continue\n"
+            if (cleanup) serial=serial $0 "\n"
+            if ($0=="}") cleanup=0
+            next
+        }
+        FNR==26 { printf "%s%s",serial,helpers; print; print "if [ \"$1\" = sv-safe-stop ]; then sv_guarded_stop; exit $?; fi"; next }
         FNR==612 { print "    sv_prepare_connected || return 1"; next }
         FNR==613 { next }
         FNR==638 { print "    sv_mark_restart" }
@@ -1761,36 +1882,58 @@ prepare_restart_runner() (
         FNR==673 { print "    if ! sv_wait_stack; then" }
         FNR==678 { print; print "    fi"; next }
         FNR==708 { print; print "    sv_mark_restart"; next }
+        FNR==709 { print "    sv_guarded_stop || return 1"; next }
         FNR==710 {
-            if (sv2) print "    printf \"%s %s %s %s\\n\" \"$sv_a\" \"$sv_b\" \"$sv_c\" \"$sv_d\" > \"$SV_RESTART_DIR/stop\" || :"
             print "    sv_mark_restart"; print; print "    sv_rc=$?; sv_mark_restart; return \"$sv_rc\""; next }
         { print }
-    ' "$0" "$MOD/sv-process.sh" "$CLI" > "$1" || exit 1
+    ' "$0" "$MOD/sv-process.sh" "$MOD/common.sh" "$CLI" > "$1" || exit 1
     [ "$(file_hash "$1")" = "$sv_restart_pin" ] && "$SHELL_BIN" -n "$1"
 )
 
 video_trial_start() (
-    if [ "$1" != restart ]; then video_cli "$1"; exit $?; fi
+    if [ "$1" != restart ] && [ "$2" != recover ]; then video_cli "$1"; exit $?; fi
     # Direct, user-initiated changes retain the CLI streams. A failed
     # restart never triggers a second attempt on a partially running stack.
     sv_stock() {
         if [ "$2" = direct ]; then "$SHELL_BIN" "$CLI" restart
-        else video_cli restart; fi
+        else video_cli "$1"; fi
     }
     SV_RESTART_DIR=$(mktemp -d "$BASE/.trial.XXXXXX") || { sv_stock "$@"; exit $?; }
     trap 'rm -rf "$SV_RESTART_DIR"' EXIT
     if ! prepare_restart_runner "$SV_RESTART_DIR/restart.sh"; then
         sv_stock "$@"; exit $?
     fi
-    export SV_RESTART_DIR
+    SV_STOP_SHELL=$SHELL_BIN
+    SV_STOP_TARGET=
+    if [ -f "$MOD/config/current-strategy" ]; then
+        IFS= read -r SV_STOP_TARGET < "$MOD/config/current-strategy" || :
+    fi
+    export SV_RESTART_DIR SV_STOP_SHELL SV_STOP_TARGET
     CLI="$SV_RESTART_DIR/restart.sh"
     if [ "$2" = direct ]; then "$SHELL_BIN" "$CLI" restart; exit $?; fi
     # Expose only the six existing timestamps to a matching recovery.
-    # Hard linking is optional. No polling helper runs on a normal switch.
+    # The private stop worker has a separate deadline, never a readiness shortcut.
     if [ "$timed" = 1 ] && [ -f "$LOCK/video-key" ]; then
         ( : > "$SV_RESTART_DIR/clock" && ln "$SV_RESTART_DIR/clock" "$LOCK/video-clock" ) 2>/dev/null || :
     fi
-    video_cli restart || exit 1
+    verb=restart; [ "$1" != stop ] || verb=sv-safe-stop
+    if ! video_cli "$verb"; then
+        if [ -f "$SV_RESTART_DIR/stopping" ]; then
+            for pass in first serial; do
+                where=init; why=failed
+                if [ -f "$SV_RESTART_DIR/$pass/phase" ]; then
+                    read -r where < "$SV_RESTART_DIR/$pass/phase" || where=unknown
+                fi
+                [ -d "$SV_RESTART_DIR/$pass" ] || continue
+                [ ! -f "$SV_RESTART_DIR/$pass/expired" ] || why=deadline
+                field VIDEO_STOP_FAILURE "$pass $where $why"
+            done
+            echo 'Не удалось завершить остановку прежней службы.' >&2
+            exit 76
+        fi
+        exit 1
+    fi
+    if [ -e "$SV_RESTART_DIR/first/expired" ]; then field VIDEO_STOP_RETRY processes; fi
     if [ -s "$SV_RESTART_DIR/stop" ] && read -r stamps < "$SV_RESTART_DIR/stop"; then
         field VIDEO_STOP "$stamps"
     fi
@@ -1968,12 +2111,12 @@ video_transition() {
               fi
               [ "$(value "$choice")" = "$wanted" ] || exit 1
               if [ "$timed" = 1 ]; then read -r vt2 vtdummy </proc/uptime || timed=0; fi
-              ok=0
+              ok=0; switch_rc=0
               video_stage "$run"
               if video_trial_start "$run"; then
                   video_stage confirm
                   if confirm_live "$wanted"; then ok=1; fi
-              fi
+              else switch_rc=$?; fi
               video_stage rollback
               if [ "$timed" = 1 ]; then read -r vt3 vtdummy </proc/uptime || timed=0; fi
               trial_restore && [ "$(value "$choice")" = "$original" ] || exit 1
@@ -1982,19 +2125,22 @@ video_transition() {
                   field VIDEO_SELECTOR "$selector"
                   field VIDEO_TIMES "$vt0 $vt1 $vt2 $vt3 $vt4"
               fi
+              [ "$switch_rc" != 76 ] || exit 76
               if [ "$ok" = 1 ]; then field VIDEO ready; else field VIDEO no_service; fi ) ;;
         commit)
-            video_select "$wanted" && video_stage "$run" && video_trial_start "$run" &&
-                video_stage confirm && confirm_live "$wanted" && [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] ||
+            video_select "$wanted" || fail 'Не удалось выбрать победителя видеотеста.'
+            video_stage "$run"
+            video_trial_start "$run" || { rc=$?; [ "$rc" != 76 ] || exit 76; fail 'Не удалось включить победителя видеотеста.'; }
+            video_stage confirm && confirm_live "$wanted" && [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] ||
                 fail 'Не удалось включить победителя видеотеста.'
             field VIDEO committed ;;
         restore-on|restore-off)
             video_select "$original" || fail 'Не удалось вернуть сохранённую стратегию.'
             if [ "$action" = restore-on ]; then
                 video_stage "$run"
-                video_cli "$run" && video_stage confirm && confirm_live "$original" || fail 'Не удалось восстановить прежний обход.'
+                video_trial_start "$run" recover && video_stage confirm && confirm_live "$original" || fail 'Не удалось восстановить прежний обход.'
             elif [ "$before" != stopped ]; then
-                video_cli stop && [ "$(service_status)" = stopped ] || fail 'Не удалось вернуть выключенное состояние.'
+                video_trial_start stop recover && [ "$(service_status)" = stopped ] || fail 'Не удалось вернуть выключенное состояние.'
             fi
             field VIDEO restored ;;
     esac
@@ -2088,7 +2234,7 @@ case "${1:-}" in
                 if [ "$(service_status)" = stopped ] || { video_cli stop && [ "$(service_status)" = stopped ]; }; then
                     fail 'Не удалось включить стратегию. Возвращены прежний выбор и выключенное состояние.'
                 fi
-            elif video_cli restart && confirm_live "$previous"; then
+            elif video_trial_start restart recover && confirm_live "$previous"; then
                 fail 'Не удалось включить стратегию. Прежняя стратегия восстановлена.'
             fi
         fi

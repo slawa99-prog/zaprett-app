@@ -16,7 +16,7 @@ import urllib.request
 import zipfile
 from test_bridge import FAKE_PS
 from test_network_batch import GENERATOR, FIXTURE, functions, prepare
-from test_switches import RESTART, checks
+from test_switches import RESTART, checks, stop_checks
 
 PROJECT = pathlib.Path(__file__).resolve().parents[1]
 DEVICE = '/data/local/tmp/pocket-tv-runtime-qa'
@@ -118,6 +118,11 @@ with tempfile.TemporaryDirectory() as temp:
               'sh', net + '/gen-restart.sh', net + '/restart.sh')
         restart = shell('cat', net + '/restart.sh').stdout
         switches = tmp / 'switches.sh'
+        switches.write_text(stop_checks(restart))
+        push(switches, net + '/work/guard.sh')
+        guard = shell('sh', '-c', f'cd {net}/work && sh guard.sh').stdout
+        assert 'no surviving child' in guard, guard
+        note('Private stop session and delayed, failed and changed strategies OK under Android sh')
         switches.write_text(checks(generated, restart, 6))
         push(switches, net + '/work/switches.sh')
         summary = shell('sh', '-c', f'cd {net}/work && sh switches.sh').stdout

@@ -11,6 +11,66 @@ from test_network_batch import CLI, FIXTURE, GENERATOR, functions
 RESTART = GENERATOR.replace('prepare_network_runner "$1"\n', 'prepare_restart_runner "$1"\n')
 
 
+
+def stop_checks(restart):
+    # Exercise the actual session boundary. Never load the module or send
+    # a signal to a service. Only a disposable child sleep can be terminated.
+    guard = restart[restart.index('sv_elapsed() {'):restart.index('sv_poll_stop() (')]
+    assert 'sv_elapsed "$sw_start" 60' in guard
+    guard = guard.replace('sv_elapsed "$sw_start" 60', 'sv_elapsed "$sw_start" 1').replace('while sleep 3;', 'while sleep 1;')
+    return r'''
+export SV_STOP_SHELL="$(command -v sh)" SV_STOP_TARGET=alt3_182
+export MODPATH="$PWD/mock" CURRENT_STRATEGY_FILE="$PWD/selected"
+stop_module_service() {
+    echo "$1:${sw_dir##*/}" >> "$SV_RESTART_DIR/calls"
+    echo processes > "$sw_dir/phase"
+    case "$CASE:${sw_dir##*/}" in
+        slow:first|twice:*|foreign:first|tables:*)
+            if [ "$CASE" = foreign ]; then echo external > "$CURRENT_STRATEGY_FILE"; fi
+            if [ "$CASE" = tables ]; then echo tables > "$sw_dir/phase"; fi
+            ( sleep 12; echo orphan > "$SV_RESTART_DIR/leak" ) &
+            echo "$!" > "$sw_dir/child"
+            wait "$!"
+            return 1 ;;
+        failed:*) return 1 ;;
+    esac
+    sv_a=1; sv_b=2; sv_c=3; sv_d=4
+    return 0
+}
+''' + guard + r'''
+for CASE in ok slow twice failed foreign tables; do
+    export CASE SV_RESTART_DIR="$PWD/guard-$CASE"
+    mkdir "$SV_RESTART_DIR" || exit 91
+    echo "$SV_STOP_TARGET" > "$CURRENT_STRATEGY_FILE"
+    if sv_guarded_stop; then
+        case "$CASE" in ok|slow) :;; *) exit 92;; esac
+        [ ! -e "$SV_RESTART_DIR/stopping" ] && [ "$(cat "$SV_RESTART_DIR/stop")" = '1 2 3 4' ] || exit 93
+    else
+        case "$CASE" in ok|slow) exit 94;; esac
+        [ -f "$SV_RESTART_DIR/stopping" ] || exit 95
+    fi
+    calls=$(cat "$SV_RESTART_DIR/calls")
+    case "$CASE" in
+        slow|twice) [ "$calls" = "$(printf ':first\n:serial')" ] || exit 96 ;;
+        *) [ "$calls" = ':first' ] || exit 97 ;;
+    esac
+    for x in "$SV_RESTART_DIR"/*/child; do
+        [ -e "$x" ] || continue
+        read -r child < "$x" || exit 98
+        if [ -e "/proc/$child/stat" ] && read -r line < "/proc/$child/stat"; then
+            set -- ${line##*) }
+            [ "$1" = Z ] || [ "$1" = X ] || exit 99
+        fi
+    done
+    [ ! -e "$SV_RESTART_DIR/leak" ] || exit 100
+done
+# No isolated session can be claimed by an ordinary subprocess.
+sh "$0" sv-stop-worker first && exit 101
+echo 'Stop deadline, one serial retry, no surviving child, rollback and identity gates OK'
+'''
+
+
+
 def checks(network, restart, rounds):
     # Extract only the functions, never run the module's entry points.
     helpers = functions(network)
@@ -209,11 +269,15 @@ bad=
     }
     sv_signal() { echo "$1 $2" >> signals; }
     sv_pid_path() { echo "$PWD/fake-$1"; }
+    for pf in "$ZAPRET_PID_FILE" "$NFQWS_PID_FILE" "$DNSCRYPT_SUP_PID_FILE" "$DNSCRYPT_PID_FILE"; do echo 123 > "$pf"; done
     echo 0 > pass
     sv_drain all || exit 74
+    for pf in "$ZAPRET_PID_FILE" "$NFQWS_PID_FILE" "$DNSCRYPT_SUP_PID_FILE" "$DNSCRYPT_PID_FILE"; do [ ! -e "$pf" ] || exit 87; done
     [ "$(cat pass)" = 4 ] && [ "$(cat signals)" = "$(printf 'TERM runner:123:40\nTERM engine:999:77\nKILL engine:999:77')" ] || exit 75
     echo 0 > pass; linger=yes
+    echo 999 > "$DNSCRYPT_PID_FILE"
     sv_drain all 2>/dev/null && exit 76
+    [ "$(cat "$DNSCRYPT_PID_FILE")" = 999 ] || exit 88
     exit 0
 ) || exit $?
 
@@ -243,6 +307,27 @@ bad=
     rm -f sv-active
     sleep() { return 1; }
     sv_wait_stack && exit 82
+    exit 0
+) || exit $?
+(
+    MODPATH="$PWD/fake"; LIST_DIR="$MODPATH/list"; DNSCRYPT_DIR="$MODPATH/dns"; CONFIG_DIR="$MODPATH/config"
+    mkdir -p "$LIST_DIR" "$DNSCRYPT_DIR" "$CONFIG_DIR"
+    rm() { echo "$2" >> unlinks; command rm "$@"; }
+    cleanup_deprecated_layout
+    [ ! -f unlinks ] || exit 89
+    touch "$LIST_DIR/keep" "$LIST_DIR/custom.txt" "$LIST_DIR/a.bak"
+    ln -s "$MODPATH/nothing" "$CONFIG_DIR/relax-network" || exit 90
+    cleanup_deprecated_layout
+    [ ! -L "$CONFIG_DIR/relax-network" ] && [ ! -e "$LIST_DIR/custom.txt" ] && [ ! -e "$LIST_DIR/a.bak" ] &&
+         [ -f "$LIST_DIR/keep" ] && [ "$(wc -l < unlinks)" -eq 3 ] || exit 91
+    if command -v sv_restore_saved >/dev/null; then
+        STATE_DIR=$PWD
+        sv_restore_saved() { echo "$1" >> restored; }
+        restore_managed_sysctl first x
+        touch second.state
+        restore_managed_sysctl second y
+        [ "$(cat restored)" = second ] || exit 92
+    fi
     exit 0
 ) || exit $?
 echo "Restart verified: ordering, PID reuse, grace, late worker, slow launch, stale receipt, DNS, queue and fallback"
@@ -336,8 +421,12 @@ def verify(fixture):
         final = stock[stock.index('    if module_stack_is_running;',stock.index('    # Poll for readiness')):stock.index('restart_service()')]
         assert final in result[1]
         proc = (mod / 'sv-process.sh').read_text()
-        assert proc[proc.index('    left=$(sv_snapshot'):proc.index('stop_module_service() {')] in result[1]
+        final_scan = proc[proc.index('    left=$(sv_snapshot'):proc.index('    roles="resolver dns"')]
+        assert final_scan + '    if [ "$kind" = all ]; then' in result[1]
+        assert proc[proc.index('    roles="resolver dns"'):proc.index('stop_module_service() {')] in result[1]
         assert 'sv_signal()' not in result[1] and 'sv_role()' not in result[1]
+        (root / 'guard.sh').write_text(stop_checks(result[1]))
+        subprocess.run(['/bin/sh','guard.sh'],cwd=root,check=True,timeout=35)
         (root / 'checks.sh').write_text(checks(*result, 300))
         subprocess.run(['/bin/sh', 'checks.sh'], cwd=root, check=True, timeout=90)
 

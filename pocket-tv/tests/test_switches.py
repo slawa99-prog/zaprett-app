@@ -425,6 +425,13 @@ def verify(fixture):
         assert final_scan + '    if [ "$kind" = all ]; then' in result[1]
         assert proc[proc.index('    roles="resolver dns"'):proc.index('stop_module_service() {')] in result[1]
         assert 'sv_signal()' not in result[1] and 'sv_role()' not in result[1]
+        # A first-pass success must close both pipes before the timer wakes.
+        quick = stop_checks(result[1]).replace('while sleep 1;', 'while sleep 10;')
+        quick = quick.replace('for CASE in ok slow twice failed foreign tables;', 'for CASE in ok;')
+        quick = quick.replace('guard-$CASE', 'quick-$CASE')
+        (root / 'quick.sh').write_text(quick)
+        fast = subprocess.run(['/bin/sh','quick.sh'],cwd=root,capture_output=True,check=True,timeout=4)
+        assert b'no surviving child' in fast.stdout
         (root / 'guard.sh').write_text(stop_checks(result[1]))
         subprocess.run(['/bin/sh','guard.sh'],cwd=root,check=True,timeout=35)
         (root / 'checks.sh').write_text(checks(*result, 300))

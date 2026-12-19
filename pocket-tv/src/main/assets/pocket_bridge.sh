@@ -1287,7 +1287,7 @@ sv_pins() {
             sv_proc=d953dd1dca605e8e6ee1ee38e823482121dfe72911b2cf755539c39287a1d7fe
             sv_live=9f8bbe8f417372384d03b496b58d2251f57c494a1cb24ff74194fd5683b8b4c4
             sv_net_pin=a52af9175c0431344f112f1ac5d40d978fd91b279a520ed04768ee32c76c1123
-            sv_restart_pin=efb5a9a98e7425ae6c089712a9b7ef5115dc936c01e273fc146b628e7c32e356 ;;
+            sv_restart_pin=616dbb12f5d836a1476ac0000dd7351ac4b1a2c90c9ea6a4f5d4b077d9347d42 ;;
         *) return 1 ;;
     esac
 }
@@ -1637,7 +1637,10 @@ sv_stop_worker() {
         sv_snapshot() { sv_serial_snapshot "$1"; }
         sv_request_stop() { for st_item in "$@"; do sv_signal TERM "$st_item"; done; }
     fi
-    sv_stop_watch "$$" "$sp_tick" "$sw_start" </dev/null >/dev/null 2>&1 &
+    # Redirect the whole subshell permanently. A temporary redirection
+    # on a shell function keeps a saved copy of the output pipe until EOF.
+    sw_owner=$$
+    ( exec </dev/null >/dev/null 2>&1; sv_stop_watch "$sw_owner" "$sp_tick" "$sw_start" ) &
     stop_module_service || return 1
     if [ -n "$sv_d" ]; then
         printf '%s %s %s %s\n' "$sv_a" "$sv_b" "$sv_c" "$sv_d" > "$SV_RESTART_DIR/stop" || :
@@ -1802,7 +1805,7 @@ sv_prepare_connected() {
 }
 # SV_RESTART_END
 
-restart_runner_hash=cbedd0e0e40a0f6c74b39c31e21b75844ec3ccdae821cad7b578f3c7546e52f4
+restart_runner_hash=630195fd6d86fa6767b8b3a4a4f4b12f3c419482732008bd604bd7d9e753ddc5
 prepare_restart_runner() (
     [ "$(version_code "$MOD")" = 74 ] && sv_pins && grep -qx 'version=v74-sv[12]' "$MOD/module.prop" || exit 1
     for part in "$MOD" "$MOD/system" "$MOD/system/bin" "$CLI" "$MOD/zapret" "$MOD/dnscrypt" \

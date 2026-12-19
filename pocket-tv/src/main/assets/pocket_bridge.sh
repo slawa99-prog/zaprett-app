@@ -1785,6 +1785,11 @@ video_trial_start() (
     export SV_RESTART_DIR
     CLI="$SV_RESTART_DIR/restart.sh"
     if [ "$2" = direct ]; then "$SHELL_BIN" "$CLI" restart; exit $?; fi
+    # Expose only the six existing timestamps to a matching recovery.
+    # Hard linking is optional. No polling helper runs on a normal switch.
+    if [ "$timed" = 1 ] && [ -f "$LOCK/video-key" ]; then
+        ( : > "$SV_RESTART_DIR/clock" && ln "$SV_RESTART_DIR/clock" "$LOCK/video-clock" ) 2>/dev/null || :
+    fi
     video_cli restart || exit 1
     if [ -s "$SV_RESTART_DIR/stop" ] && read -r stamps < "$SV_RESTART_DIR/stop"; then
         field VIDEO_STOP "$stamps"
@@ -1860,6 +1865,40 @@ trial_cleanup() {
     if [ -n "$staged" ]; then rm -f "$staged"; fi
     if [ -n "$saved" ]; then rm -f "$saved"; fi
 }
+video_stage() {
+    [ "$timed" = 1 ] || return 0
+    # Metadata is best effort. Never interrupt trial cleanup on a broken pipe.
+    ( printf '%s\n' "$1" > "$LOCK/video-phase"; field VIDEO_PHASE "$1" ) 2>/dev/null || :
+}
+video_wait_previous() {
+    # su may have returned or timed out while its original worker still
+    # holds the lock. Only wait for our own exact pending trial or commit.
+    [ -f "$LOCK/video-key" ] || return 0
+    previous_owner=$(value "$LOCK/owner")
+    [ -n "$previous_owner" ] && [ "$(value "$LOCK/video-key")" = "$video_key" ] &&
+        alive "$LOCK/owner" && [ "$(value "$LOCK/owner")" = "$previous_owner" ] || return 0
+    last_stage=$(value "$LOCK/video-phase")
+    if [ "$last_stage" = restart ] && [ -s "$LOCK/video-clock" ]; then
+        case "$(awk 'END {print NR}' "$LOCK/video-clock" 2>/dev/null)" in
+            1) last_stage=stop ;;
+            2) last_stage=network ;;
+            3) last_stage=lists ;;
+            4) last_stage=launch ;;
+            5) last_stage=readiness ;;
+            6) last_stage=finish ;;
+        esac
+    fi
+    field VIDEO_WAIT "${last_stage:-preflight}"
+    waited=0
+    while [ "$waited" -lt 30 ] && [ -d "$LOCK" ] &&
+          [ "$(value "$LOCK/owner")" = "$previous_owner" ] && alive "$LOCK/owner"; do
+        sleep 1 || break
+        waited=$((waited + 1))
+    done
+    field VIDEO_WAIT_SECONDS "$waited"
+    # No lock removal or process termination. Normal acquire and the full
+    # identity, catalogue and service checks below still have the final say.
+}
 video_transition() {
     action=$1; session=$2; fingerprint=$3; original=$4; wanted=$5
     # Read the monotonic boot clock with shell builtins. Timing is optional
@@ -1867,7 +1906,18 @@ video_transition() {
     timed=0
     if [ "${7:-}" = timings ] && [ -r /proc/uptime ] && read -r vt0 vtdummy </proc/uptime; then timed=1; fi
     case "$action" in try|commit|restore-on|restore-off) ;; *) fail 'Неизвестная операция видеотеста.' ;; esac
-    require_module; acquire; idle_required
+    require_module
+    if [ "$timed" = 1 ]; then
+        video_key=$(printf '%s\n' "$session" "$fingerprint" "$original" "$wanted" "$6")
+        case "$action" in restore-*) video_wait_previous ;; esac
+    fi
+    acquire; idle_required
+    if [ "$timed" = 1 ]; then
+        case "$action" in try|commit)
+            ( printf '%s\n' "$video_key" > "$LOCK/video-key" ) 2>/dev/null || :
+        ;; esac
+        field VIDEO_PHASE preflight
+    fi
     case "$(version_code "$MOD")" in 71|72|73|74) ;; *) field VIDEO changed; return ;; esac
     # Manual video-only requests bind to the observed live id (possibly
     # empty). A concurrent network run or module update invalidates them.
@@ -1892,8 +1942,10 @@ video_transition() {
         case "$action" in restore-*) [ "$chosen" = "$wanted" ] || { field VIDEO changed; return; } ;;
             *) field VIDEO changed; return ;; esac
     fi
+    video_stage service
     before=$(service_status) || fail 'Не удалось проверить состояние перед видеотестом.'
     case "$before" in stopped) run=start ;; running|degraded) run=restart ;; *) fail 'Неизвестное состояние сервиса.' ;; esac
+    video_stage select
     case "$action" in
         try)
             # Best-effort cleanup on signals, and a checked cleanup on the normal path.
@@ -1917,7 +1969,12 @@ video_transition() {
               [ "$(value "$choice")" = "$wanted" ] || exit 1
               if [ "$timed" = 1 ]; then read -r vt2 vtdummy </proc/uptime || timed=0; fi
               ok=0
-              if video_trial_start "$run" && confirm_live "$wanted"; then ok=1; fi
+              video_stage "$run"
+              if video_trial_start "$run"; then
+                  video_stage confirm
+                  if confirm_live "$wanted"; then ok=1; fi
+              fi
+              video_stage rollback
               if [ "$timed" = 1 ]; then read -r vt3 vtdummy </proc/uptime || timed=0; fi
               trial_restore && [ "$(value "$choice")" = "$original" ] || exit 1
               selector=$mode; mode=unchanged
@@ -1927,14 +1984,15 @@ video_transition() {
               fi
               if [ "$ok" = 1 ]; then field VIDEO ready; else field VIDEO no_service; fi ) ;;
         commit)
-            video_select "$wanted" && video_trial_start "$run" &&
-                confirm_live "$wanted" && [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] ||
+            video_select "$wanted" && video_stage "$run" && video_trial_start "$run" &&
+                video_stage confirm && confirm_live "$wanted" && [ "$(value "$MOD/config/current-strategy")" = "$wanted" ] ||
                 fail 'Не удалось включить победителя видеотеста.'
             field VIDEO committed ;;
         restore-on|restore-off)
             video_select "$original" || fail 'Не удалось вернуть сохранённую стратегию.'
             if [ "$action" = restore-on ]; then
-                video_cli "$run" && confirm_live "$original" || fail 'Не удалось восстановить прежний обход.'
+                video_stage "$run"
+                video_cli "$run" && video_stage confirm && confirm_live "$original" || fail 'Не удалось восстановить прежний обход.'
             elif [ "$before" != stopped ]; then
                 video_cli stop && [ "$(service_status)" = stopped ] || fail 'Не удалось вернуть выключенное состояние.'
             fi

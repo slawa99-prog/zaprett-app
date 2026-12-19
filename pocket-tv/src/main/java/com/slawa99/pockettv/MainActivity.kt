@@ -876,8 +876,8 @@ class MainActivity : Activity() {
             b.alpha = if (clickable) 1f else .65f
         }
         (controls["cancel"] as? ActionCard)?.apply {
-            text = if (recovering) "Отменить тест" else "Остановить"
-            detail = if (recovering) "Без смены настроек" else "Вернуть настройки"
+            text = if (recovering) "Прерванный тест" else "Остановить"
+            detail = if (recovering) "Вернуть или отменить" else "Вернуть настройки"
         }
         (controls["auto_update_check"] as? PocketButton)?.apply {
             text = "Проверять обновления при запуске"
@@ -1105,7 +1105,8 @@ class MainActivity : Activity() {
             }
             subtitle?.apply {
                 text = when {
-                    recovering -> "Нажмите «Отменить тест». Затем можно запустить «Только видеотест»."
+                    recovering && app.canTickVideo -> "Откройте «Прерванный тест» и выберите «Вернуть настройки» или отмените тест."
+                    recovering -> "Проверку можно отменить в меню «Прерванный тест»."
                     run?.phase == "done" && m.service=="running" -> "${run.playerLabel}  ·  OK открывает подробности стратегии"
                     run?.phase == "done" -> "${run.playerLabel}  ·  Откройте стратегию кнопкой OK, чтобы включить её"
                     vr?.needsFreshVideo == true && !videoBusy && !s.active -> "Старые результаты без обложек. Нажмите «Только видеотест»."
@@ -1406,9 +1407,20 @@ class MainActivity : Activity() {
         val interrupted = app.video.run
         if (interrupted?.phase == "recover") {
             val label = if (interrupted.repair) "Отменить проверку" else "Отменить тест"
+            val recoveryText = buildString {
+                if (app.canTickVideo) {
+                    append("«Вернуть настройки» восстановит состояние до проверки.")
+                    if (!interrupted.repair && app.video.matches(app.snapshot, app.module) &&
+                        interrupted.currentFor(app.video.bootStamp, videoNetwork())) {
+                        append(" После возврата можно будет продолжить с сохранёнными замерами через «Только видеотест».")
+                    }
+                    append("\n\n")
+                }
+                append("«$label» оставит текущие настройки и удалит результаты прерванной проверки. Сетевой рейтинг сохранится.")
+            }
             val dialog = AlertDialog.Builder(this)
-                .setTitle(if (interrupted.repair) "Отменить проверку?" else "Отменить видеотест?")
-                .setMessage("Приложение закроет прерванную проверку. Текущие настройки модуля и результаты сети сохранятся.\n\nЗатем можно запустить «Только видеотест».")
+                .setTitle(if (interrupted.repair) "Проверка прервана" else "Видеотест прерван")
+                .setMessage(recoveryText)
                 .setNegativeButton("Назад", null)
                 .setPositiveButton(label) { _, _ ->
                     if (app.discardVideoRecovery(interrupted)) {

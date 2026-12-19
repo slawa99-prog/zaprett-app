@@ -268,7 +268,7 @@ if '--same' in sys.argv:
     checkpoint='shared_prefs/video_tournament.xml'
     priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=39 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=40 ' in sh('dumpsys','package',PKG)
     time.sleep(5)
     assert not sh('pidof',PKG,check=False).strip()
     assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
@@ -279,7 +279,7 @@ if '--same' in sys.argv:
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
     assert 'old-request' not in priv('cat',checkpoint)
     screenshot('same-162.png')
-    note('Android package upgrade 1.2.13 -> 1.7.2, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    note('Android package upgrade 1.2.13 -> 1.7.3, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         # Run the actual reader on the AOSP runner. Only substitute package
         # resolution with the test shell's own UID and point it at two mock files.
@@ -481,12 +481,12 @@ if '--recovery' in sys.argv:
          shlex.quote(ET.tostring(xml,encoding='unicode'))+' >shared_prefs/video_tournament.xml')
     assert record()==checkpoint
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=39 ' in sh('dumpsys','package',PKG) and record()==checkpoint
+    assert 'versionCode=40 ' in sh('dumpsys','package',PKG) and record()==checkpoint
     def interrupted_screen():
         launch()
         until(lambda:any(n.get('text')=='К проверке' for n in screen()),25,'Missing interrupted Home')
         open_tests()
-        focus('Отменить тест',['DPAD_RIGHT']*3)
+        focus('Прерванный тест',['DPAD_RIGHT']*3)
         labels=[n.get('text','') for n in screen()]
         assert 'Видеотест прерван' in labels and any('300/300' in l for l in labels),labels
         assert not any('Этап 2 из 2' in l or 'Проверьте Magisk' in l for l in labels),labels
@@ -503,7 +503,7 @@ if '--recovery' in sys.argv:
     screenshot('interrupted-cancel.png')
     tap('Назад')
     assert record().get('p')=='recover'
-    tap('Отменить тест')
+    tap('Прерванный тест')
     tap('Отменить тест')
     until(lambda:any(n.get('text')=='Только видеотест' and n.get('focused')=='true' for n in screen()),20,'No D-pad focus after discard')
     assert not record() and data('qa-selection')==data('qa-live')=='2alt4'
@@ -515,17 +515,24 @@ if '--recovery' in sys.argv:
     assert not record()['o'] and not record()['rows']
     assert data('qa-events').splitlines()==['busy restore-on 2alt4','busy try 2025_01_06'],data('qa-events')
     priv('rm','files/qa-module-busy')
+    priv('touch','files/qa-module-timeout')
     sh('am','force-stop',PKG); launch()
     until(lambda:any(n.get('text')=='Открыть YouTube' for n in screen()),20,'Recovered Home unavailable')
     open_tests(); tap('Только видеотест'); tap('Запустить')
-    until(lambda:record().get('p')=='playing',30,'Fresh player not started after discard')
+    until(lambda:record().get('p')=='paused',30,'Missing switch reply did not pause after rollback')
+    v=record()
+    assert not v['rows'] and not v['o'] and v['orig']=='2alt4' and len(v['q'])==300,v
+    assert data('qa-selection')==data('qa-live')=='2alt4'
+    assert data('qa-events').splitlines()[-2:]==['timeout try 2025_01_06','restore-on 2025_01_06'],data('qa-events')
+    tap('Только видеотест'); tap('Продолжить')
+    until(lambda:record().get('p')=='playing',30,'Fresh player not started after resume')
     v=record()
     assert v['orig']=='2alt4' and v['o']==names[0] and not v['rows'] and len(v['q'])==300 and not v['catalogOnly'],v
     time.sleep(2); key('HOME')
     until(lambda:record().get('p')=='paused',25,'Home failed to pause new test')
     assert data('qa-selection')==data('qa-live')=='2alt4'
-    assert data('qa-events').splitlines()==['busy restore-on 2alt4','busy try 2025_01_06','try 2025_01_06','restore-on 2025_01_06'],data('qa-events')
-    note('1.7.0 -> 1.7.2, obsolete checkpoint. Explicit retry busy, Back, cancel, automatic D-pad focus, busy first trial, fresh player with 300 saved ratings and 2alt4 restored. No network rerun.')
+    assert data('qa-events').splitlines()==['busy restore-on 2alt4','busy try 2025_01_06','timeout try 2025_01_06','restore-on 2025_01_06','try 2025_01_06','restore-on 2025_01_06'],data('qa-events')
+    note('1.7.0 -> 1.7.3, obsolete checkpoint. Explicit retry busy, Back, cancel, automatic D-pad focus, busy first trial, timeout, rollback, resume the same candidate, fresh player with 300 saved ratings and 2alt4 restored. No network rerun.')
     sys.exit(0)
 
 if '--covers' in sys.argv:
@@ -546,7 +553,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.7.2',QA)]:
+    for version,apk in [('1.4.0',previous),('1.7.3',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')

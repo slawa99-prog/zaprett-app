@@ -191,6 +191,73 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual('general\n',(self.mod/'config/current-strategy').read_text())
         self.assertEqual(['current-strategy'],os.listdir(self.mod/'config'))
 
+    def test_video_recovery_waits_only_for_its_own_operation(self):
+        digest = next(l.split(' ',1)[1] for l in self.call('inspect').stdout.splitlines() if l.startswith('@@CATALOG_ID '))
+        args = ['',digest,'general',self.names[1],'direct','timings']
+        lock = self.base/'data/action.lock'
+        # Only the first command stalls. The app can lose its response while
+        # the worker is still alive and still owns the original service.
+        (self.mod/'system/bin/zapret').write_text(FAKE.replace('start|restart) echo', r"""
+ start|restart)
+   if [ ! -f "$mod/stalled" ]; then
+     for i in 1 2 3 4 5; do echo "$i"; done > "$POCKET_TV_BASE/action.lock/video-clock"
+     touch "$mod/stalled"
+     sleep 3
+   fi
+   echo"""))
+        with subprocess.Popen(['/bin/sh',str(BRIDGE),'video-transition','try',*args],
+                              env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+            until = time.monotonic()+5
+            while not (self.mod/'stalled').is_file() and time.monotonic()<until:
+                time.sleep(0.02)
+            self.assertTrue((self.mod/'stalled').is_file())
+            owner = (lock/'owner').read_text()
+            for foreign in (['other',*args[1:]],args[:3]+['general',*args[4:]],args[:-2]+['ranked','timings']):
+                refused = self.call('video-transition','restore-on',*foreign,check=False)
+                self.assertEqual(75,refused.returncode)
+                self.assertNotIn('@@VIDEO_WAIT ',refused.stdout)
+                self.assertEqual(owner, (lock/'owner').read_text())
+            restored = self.call('video-transition','restore-on',*args)
+            out,err = worker.communicate(timeout=5)
+            self.assertEqual(0,worker.returncode,err)
+            self.assertIn('@@VIDEO ready',out)
+        self.assertIn('@@VIDEO_WAIT readiness',restored.stdout)
+        self.assertRegex(restored.stdout,r'@@VIDEO_WAIT_SECONDS [1-9]')
+        self.assertIn('@@VIDEO restored',restored.stdout)
+        self.assertEqual('general',(self.mod/'config/current-strategy').read_text().strip())
+        self.assertEqual(2,(self.mod/'calls').read_text().splitlines().count('restart'))
+        self.assertFalse(lock.exists())
+
+    def test_recovery_wait_is_bounded_and_rechecks_state(self):
+        digest = next(l.split(' ',1)[1] for l in self.call('inspect').stdout.splitlines() if l.startswith('@@CATALOG_ID '))
+        args = ['',digest,'general',self.names[1],'direct']
+        lock = self.base/'data/action.lock'
+        lock.mkdir(parents=True)
+        owner = lock/'owner'
+        token = pathlib.Path('/proc/self/stat').read_text().rsplit(')',1)[1].split()[19]
+        owner.write_text(f"{os.getpid()} {token} {pathlib.Path('/proc/sys/kernel/random/boot_id').read_text()}")
+        (lock/'video-key').write_text('\n'.join(args)+'\n')
+        # Accelerate sleep on the test stand only. A live worker keeps ownership.
+        sleep = self.bin/'sleep'
+        sleep.write_text('#!/bin/sh\necho tick >> "$POCKET_TV_BASE/ticks"\n')
+        sleep.chmod(0o700)
+        try:
+            busy = self.call('video-transition','restore-off',*args,'timings',check=False)
+            self.assertEqual(75,busy.returncode)
+            self.assertIn('@@VIDEO_WAIT_SECONDS 30',busy.stdout)
+            self.assertEqual(30,len((self.base/'data/ticks').read_text().splitlines()))
+            self.assertTrue(owner.is_file())
+            # A user change during the wait must survive the old rollback.
+            sleep.write_text('#!/bin/sh\necho external > "$POCKET_TV_MODULE/config/current-strategy"\n'
+                             'mv "$POCKET_TV_BASE/action.lock" "$POCKET_TV_BASE/finished"\n')
+            res = self.call('video-transition','restore-off',*args,'timings')
+            self.assertIn('@@VIDEO changed',res.stdout)
+            self.assertEqual('external',(self.mod/'config/current-strategy').read_text().strip())
+            self.assertEqual('running',(self.mod/'state').read_text().strip())
+        finally:
+            sleep.unlink()
+            if owner.exists(): owner.unlink()
+
     def test_manual_video_without_history_and_after_interruption(self):
         digest = next(l.split(' ',1)[1] for l in self.call('inspect').stdout.splitlines() if l.startswith('@@CATALOG_ID '))
         session = self.base/'data/session'

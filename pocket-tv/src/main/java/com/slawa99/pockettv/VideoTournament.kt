@@ -32,7 +32,7 @@ internal data class VideoRun(val id: String, val catalog: String, val original: 
         val title = if (repair) "Восстанавливаем YouTube" else "Идёт видеотест"
         val target = owned.ifBlank { original }
         return when {
-            phase == "restore" -> VideoWaitStep("Возвращаем прежние настройки", "Подождите, пока завершится восстановление.")
+            phase == "restore" -> VideoWaitStep("Возвращаем прежние настройки", "Ждём завершения операции модуля. Подождите.")
             stopping -> VideoWaitStep("Останавливаем видеотест", "Завершаем текущий шаг. Подождите.")
             phase == "commit" && (confirming || observeOnly) ->
                 VideoWaitStep("Завершаем проверку", "Проверяем, что $target включена.")
@@ -482,12 +482,21 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
         val previous = run
         store(v); pending = true; changed(false)
         worker.execute {
+            var timedOut = false
             val outcome = try { command(action,v,name) } catch(e:Exception) {
+                timedOut = e is RootCommandFailure && e.timedOut
                 val detail = (e.message ?: "Нет ответа модуля.").take(260)
                 if (e is RootCommandFailure && e.exitCode == 75) "busy: $detail" else "error: $detail"
             }
             main.post {
                 pending = false
+                // A missing switch reply is neither a failed clip nor a confirmed
+                // winner. Roll back, keep completed rows and retry this step on
+                // resume. An explicit Stop while pending still takes precedence.
+                if (timedOut && action in setOf("try","commit") && stopping.isEmpty()) {
+                    stop("Не дождались ответа модуля для $name. Видеотест приостановлен.", true)
+                    return@post
+                }
                 // The bridge refuses a busy try/commit before changing anything.
                 // Keep the last actual trial as the rollback target, never the
                 // rejected target. With no trial yet there is nothing to undo.

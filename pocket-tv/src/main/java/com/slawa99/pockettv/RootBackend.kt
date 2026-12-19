@@ -76,7 +76,12 @@ class RootBackend(private val context: Context, private val timings: (String) ->
         require(action in setOf("try", "commit", "restore-on", "restore-off") &&
             (session.matches(Regex("[A-Za-z0-9-]{1,100}")) || direct && session.isEmpty()))
         require(catalog.matches(Regex("[0-9a-f]{64}")) && PocketProtocol.safeName(original) && PocketProtocol.safeName(target))
-        val out = run("video-transition", action, session, catalog, original, target, if (direct) "direct" else "ranked", "timings", timeout = 240)
+        // Preserve the full restore budget even if the previous worker needs
+        // the bounded 30-second grace period to return its lock.
+        val timeout = if (action.startsWith("restore-")) 280L else 240L
+        val out = run("video-transition", action, session, catalog, original, target,
+            if (direct) "direct" else "ranked", "timings", timeout = timeout)
+        videoWaitDetails(out)?.let { timings("$target · $it") }
         videoTimings(out)?.let { timings("$target · $it") }
         return videoReply(action, target, out)
     }

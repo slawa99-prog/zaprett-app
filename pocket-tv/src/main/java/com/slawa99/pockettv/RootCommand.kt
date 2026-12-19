@@ -3,7 +3,9 @@ package com.slawa99.pockettv
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
-internal class RootCommandFailure(message: String, val diagnostic: String, val exitCode: Int? = null) : IllegalStateException(message)
+internal class RootCommandFailure(
+    message: String, val diagnostic: String, val exitCode: Int? = null, val timedOut: Boolean = false
+) : IllegalStateException(message)
 
 private fun timingIntervals(output: String, prefix: String, count: Int): List<Long>? {
     val stamps = output.lineSequence().singleOrNull { it.startsWith(prefix) }
@@ -11,6 +13,27 @@ private fun timingIntervals(output: String, prefix: String, count: Int): List<Lo
     if (stamps.size != count || stamps.any { !it.isFinite() || it < 0 } ||
         stamps.zipWithNext().any { (x,y) -> y < x || y-x > 300 }) return null
     return stamps.zipWithNext { x,y -> Math.round((y-x)*1000) }
+}
+
+internal fun videoWaitDetails(output: String): String? {
+    val step = when (output.lineSequence().singleOrNull { it.startsWith("@@VIDEO_WAIT ") }?.substringAfter(' ')) {
+        "preflight" -> "проверка модуля"
+        "service" -> "проверка состояния сервиса"
+        "select" -> "выбор стратегии"
+        "start", "restart" -> "запуск модуля"
+        "stop" -> "остановка служб"
+        "network" -> "подготовка сети"
+        "lists" -> "подготовка списков"
+        "launch" -> "запуск служб"
+        "readiness" -> "ожидание готовности"
+        "finish" -> "завершение перезапуска"
+        "confirm" -> "проверка активной стратегии"
+        "rollback" -> "возврат выбора"
+        else -> return null
+    }
+    val seconds = output.lineSequence().singleOrNull { it.startsWith("@@VIDEO_WAIT_SECONDS ") }
+        ?.substringAfter(' ')?.toIntOrNull()?.takeIf { it in 0..30 } ?: return null
+    return "Ожидание модуля перед восстановлением · $seconds с · этап при повторном обращении — $step"
 }
 
 internal fun videoTimings(output: String): String? {
@@ -75,7 +98,7 @@ internal class RootCommand(private val start: (String) -> Process = {
             process.destroy()
             if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
             throw RootCommandFailure(timeoutMessage(name, timeout, partial),
-                "Root command: $name; timeout: $timeout s\n${partial.takeLast(16000)}")
+                "Root command: $name; timeout: $timeout s\n${partial.takeLast(16000)}", timedOut = true)
         }
         reader.join(1500)
         val text = captured()
@@ -90,6 +113,8 @@ internal class RootCommand(private val start: (String) -> Process = {
 
     companion object {
         fun timeoutMessage(command: String, seconds: Long, partial: String): String {
+            if (command == "video-transition" && partial.lineSequence().any { it.startsWith("@@VIDEO_PHASE ") || it.startsWith("@@VIDEO_WAIT ") })
+                return "Модуль не подтвердил завершение операции за $seconds с. Подробности в журнале."
             val phase = partial.lineSequence().lastOrNull { it.startsWith("@@PHASE ") }?.substringAfter(' ')
             val step = when (phase) {
                 "root" -> "root-доступ получен"

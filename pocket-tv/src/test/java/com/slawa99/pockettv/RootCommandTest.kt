@@ -25,7 +25,25 @@ class RootCommandTest {
             }
             assertEquals("wait", e.message)
             assertEquals(code, e.exitCode)
+            assertFalse(e.timedOut)
         }
+    }
+
+    @Test fun missingVideoReplyIsNotAnExitOrAConfirmedSwitch() {
+        val e = assertThrows(RootCommandFailure::class.java) {
+            shell().run("printf '@@VIDEO_PHASE restart\\n'; exec sleep 10", "video-transition", 1)
+        }
+        assertNull(e.exitCode)
+        assertTrue(e.timedOut)
+        assertTrue(e.diagnostic.contains("@@VIDEO_PHASE restart"))
+        assertFalse(e.message!!.contains("Magisk"))
+        assertThrows(RootCommandFailure::class.java) { videoReply("try", "ALT", e.diagnostic) }
+        val log = "@@VIDEO_WAIT readiness\n@@VIDEO_WAIT_SECONDS 4\n@@VIDEO restored"
+        assertEquals("restored", videoReply("restore-on", "ALT", log))
+        assertTrue(videoWaitDetails(log)!!.contains("4 с"))
+        assertNull(videoWaitDetails(log.replace("4", "31")))
+        assertNull(videoWaitDetails(log.replace("readiness", "unknown")))
+        assertNull(videoWaitDetails("$log\n$log"))
     }
 
     @Test fun nonInteractiveCommandsReceiveEofBeforeWaitingForExit() {

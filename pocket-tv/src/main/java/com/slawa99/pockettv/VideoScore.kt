@@ -49,9 +49,15 @@ internal object VideoRank {
     // A cached rating must satisfy the same checks as a live one. Never rank
     // a subset of a damaged receipt. Manual launch can use the live catalog.
     fun reusable(s: TestSnapshot, m: ModuleInfo): Boolean {
-        if (s.id.isBlank() || (s.status != "completed" && s.status != "interrupted") ||
-            s.profile != "youtube" || s.cancelRequested || s.restore == "failed" ||
-            s.total <= 0 || s.completed != s.total || !s.matches(m)) return false
+        if (s.id.isBlank() || s.profile != "youtube" || s.total <= 0 ||
+            s.completed != s.total || !s.matches(m)) return false
+        // Stop may arrive during teardown after the final row. Only a manual
+        // video launch can reuse this ranking, after a confirmed rollback.
+        when (s.status) {
+            "completed", "interrupted" -> if (s.cancelRequested || s.restore == "failed") return false
+            "cancelled" -> if (s.restore != "ok" || s.failure.isNotBlank() || s.total != m.strategyNames.size) return false
+            else -> return false
+        }
         val seen = HashSet<String>(s.total)
         var found = false
         for (r in s.results) {
@@ -115,7 +121,7 @@ internal object VideoRank {
         if (s.active || m.catalogId.isBlank() || m.selected !in m.strategyNames ||
             !PocketProtocol.safeName(m.selected)) return emptyList()
         val known = listOf(m.selected, confirmed, previous) + winners(history).map { it.name }
-        val rated = if (reusable(s,m)) s.ranked.filter { it.ok > 0 && eligible(it) }.map { it.name } else emptyList()
+        val rated = if (s.status != "cancelled" && reusable(s,m)) s.ranked.filter { it.ok > 0 && eligible(it) }.map { it.name } else emptyList()
         return (known + rated).asSequence().filter { it in m.strategyNames && PocketProtocol.safeName(it) }
             .distinct().take(5).toList()
     }

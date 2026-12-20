@@ -129,6 +129,27 @@ class VideoScoreTest {
         }
     }
 
+    @Test fun stopAfterFinalNetworkRowAllowsOnlyAnExplicitVideoRunWithConfirmedRestore() {
+        val names = (1..300).map { "strategy-$it" }
+        val m = ModuleInfo(strategies=names, selected=names.first(), catalogId="v74")
+        val s = TestSnapshot("prior","cancelled",300,catalogId="v74",restore="ok",cancelRequested=true,
+            results=names.mapIndexed { i,name -> ProbeResult(name,"OK",i,300,0,0,0,0) })
+        for (rating in listOf(s, s.reconcile(TestSnapshot()))) {
+            assertFalse(rating.completeForVideo)
+            assertFalse(VideoRank.hasCandidates(rating,m))
+            assertTrue(VideoRank.candidates(rating,m).isEmpty())
+            assertEquals(names.reversed(),VideoRank.manualCandidates(rating,m))
+            assertTrue(VideoRank.validQueue(names.reversed(),rating,m))
+            assertEquals(listOf(m.selected),VideoRank.recoveryCandidates(rating,m,"",emptyList(),""))
+        }
+        for (invalid in listOf(s.copy(restore=""),s.copy(restore="failed"),s.copy(failure="failed"),
+            s.copy(profile="all"),s.copy(catalogId="old"),s.copy(results=s.results.dropLast(1)),
+            s.copy(total=299,results=s.results.dropLast(1)),s.copy(results=s.results.dropLast(1)+s.results.first()))) {
+            assertFalse(VideoRank.reusable(invalid,m))
+            assertEquals(names, VideoRank.manualCandidates(invalid,m))
+        }
+    }
+
     @Test fun interruptedRatingIsAvailableOnlyForManualLaunchAndSurvivesSessionRemoval() {
         val names = (1..300).map { "strategy-$it" }
         val m = ModuleInfo(strategies=names, selected=names[3], catalogId="v74")

@@ -722,6 +722,92 @@ for f in "$POCKET_TV_MODULE/strategy/"*.sh; do sha256sum "$f"; done
         self.assertFalse((self.mod / 'calls').exists())
         self.assertEqual('running', (self.mod / 'state').read_text().strip())
 
+    def test_final_row_transfers_cleanup_before_first_video_trial(self):
+        # The old tester's cleanup would take ten minutes. Keep the actual
+        # handoff, parent process, service gates and video trial protocol.
+        for n in range(298):
+            (self.mod/'strategy'/f'item-{n}.sh').write_text('# test\n')
+        bridge = BRIDGE.read_text()
+        handoff = bridge.split('# SV_HANDOFF_BEGIN\n')[1].split('# SV_HANDOFF_END')[0]
+        fake = handoff + r'''
+sv_tick() { sed 's/.*) //' "/proc/$1/stat" | awk '{print $20}'; }
+sv_measured=1
+TEST_RESTORE_STACK=0
+while IFS= read -r name; do
+    printf '@@RESULT OK 3 4 2 4 4 4 %s\n' "$name"
+done < "$ZAPRET_TEST_STRATEGIES"
+sv_net_handoff || { echo "- Stopping DNSCrypt started for test"; sleep 600; exit 1; }
+'''
+        (self.mod/'tester').write_text(fake)
+        # Stub only pinned runner generation. The parent still has to call
+        # the guarded verb and must not promote a single partially closed run.
+        fixture = r'''
+prepare_network_runner() { cp "$MOD/tester" "$1"; }
+prepare_restart_runner() {
+    cat > "$1" <<'STUB'
+[ "$1" = sv-safe-stop ] || exit 1
+echo guarded >> "$POCKET_TV_MODULE/calls"
+echo stopped > "$POCKET_TV_MODULE/state"
+STUB
+}
+'''
+        script = self.base/'handoff.sh'
+        gate = '[ "$(id -u)" = 0 ] || fail'
+        script.write_text(bridge.replace(gate, fixture + gate))
+        subprocess.run(['sh',script,'launch-test','youtube','full'],env=self.env,check=True,timeout=10)
+        state = self.done(timeout=8)
+        self.assertIn('@@STATE completed',state)
+        self.assertIn('@@RESTORE ok',state)
+        self.assertEqual(300,state.split('@@LOGTAIL')[0].count('@@RESULT OK'))
+        self.assertIn('передана SV Pocket', self.call('log').stdout)
+        self.assertEqual(['stop','guarded','start'],(self.mod/'calls').read_text().splitlines())
+        catalog = (self.base/'data/session/catalog-id').read_text().strip()
+        self.assertIn('@@VIDEO ready', self.call('video-transition','try','full',catalog,'general','item-0').stdout)
+
+    def test_user_stop_after_last_row_preserves_rank_but_blocks_auto_video(self):
+        cli = self.mod/'system/bin/zapret'
+        cli.write_text(FAKE.replace('exit "${FAKE_TEST_EXIT:-0}"','echo "- Stopping DNSCrypt started for test"; sleep 600'))
+        self.call('launch-test','youtube','closed')
+        self.assertIn('@@RESULT OK',self.call('poll').stdout)
+        self.call('cancel-test')
+        state = self.done(timeout=10)
+        self.assertIn('@@STATE cancelled',state)
+        self.assertIn('@@RESTORE ok',state)
+        self.assertEqual(2,state.split('@@LOGTAIL')[0].count('@@RESULT OK'))
+        catalog = (self.base/'data/session/catalog-id').read_text().strip()
+        trial = ('video-transition','try','closed',catalog,'general',self.names[1])
+        self.assertIn('@@VIDEO changed', self.call(*trial).stdout)
+        self.assertIn('@@VIDEO ready', self.call(*trial,'direct').stdout)
+
+    def test_legacy_hung_dns_cleanup_is_bounded_and_cannot_pass(self):
+        cli = self.mod/'system/bin/zapret'
+        cli.write_text(FAKE.replace('exit "${FAKE_TEST_EXIT:-0}"','echo "- Stopping DNSCrypt started for test"; sleep 600'))
+        script = self.base/'legacy.sh'
+        script.write_text(BRIDGE.read_text().replace('sv_elapsed "$closing" 30','sv_elapsed "$closing" 1')
+            .replace('closing=; next_check=5','closing=; next_check=1'))
+        subprocess.run(['sh',script,'launch-test','youtube','legacy'],env=self.env,check=True,timeout=10)
+        state = self.done(timeout=12)
+        self.assertIn('@@STATE failed',state)
+        self.assertIn('@@EXIT 124',state)
+        self.assertIn('@@RESTORE ok',state)
+        self.assertIn('@@CANCEL_REQUESTED 0',state)
+
+    def test_failed_or_unconfirmed_final_stop_cannot_start_another_service(self):
+        cli = self.mod/'system/bin/zapret'
+        for fail in ('exit 7', 'echo running > "$mod/state"; exit 0'):
+            (self.mod/'calls').write_text('')
+            cli.write_text(FAKE.replace('stop) echo stopped', '''stop)
+   if [ -e "$mod/once" ]; then '''+fail+'''; fi
+   touch "$mod/once"
+   echo stopped'''))
+            self.call('launch-test','youtube','bad-stop')
+            out = self.done()
+            self.assertIn('@@STATE failed',out)
+            self.assertIn('@@RESTORE failed',out)
+            self.assertNotIn('start',(self.mod/'calls').read_text().splitlines())
+            (self.mod/'once').unlink()
+            (self.mod/'state').write_text('running\n')
+
     def test_detached_test_survives_client_exit_and_preserves_strategy(self):
         self.call('launch-test', 'youtube', 'test-one')
         out = self.done()

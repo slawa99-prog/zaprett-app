@@ -912,6 +912,42 @@ open class PocketApplication : Application() {
             finally { main.post { busy = ""; if (updateOperation) updateRequested = false; notifyChanged(); finished() } }
         }
     }
-    fun diagnosticText(): String = "SV Pocket ${BuildConfig.VERSION_NAME}\nPocket ${module.version}\nСервис: ${module.service}\nСтратегия: ${module.selected}\nYouTube TV · режим TCP: $tvTcp\nВерсия YouTube TV · ${tvVersion()}\nСохранённая сессия: ${snapshot.id}\n${snapshot.headline()}\n${snapshot.completed}/${snapshot.total}\nРезультат относится к этой загрузке и сети: ${video.run?.currentFor(video.bootStamp,videoNetwork()) == true}\nВидеотест: ${video.run?.diagnosticText() ?: "не запускался"}\nПоследнее отдельное восстановление YouTube: ${video.lastRepair?.diagnosticText() ?: "не запускалось"}\nОбновление: ${update.phase} v${update.version}\nБыстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"}; модуль ${module.fastStart} · ${prefs.getString("fast_start_foreground", "после замены APK фонового запуска нет")}\n\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { snapshot.tail }}"
+    fun diagnosticText(): String = buildString {
+        val s = snapshot
+        appendLine("SV Pocket ${BuildConfig.VERSION_NAME}")
+        appendLine("Pocket ${module.version}")
+        appendLine("Сервис: ${module.service}")
+        appendLine("Стратегия: ${module.selected}")
+        appendLine("YouTube TV · режим TCP: $tvTcp")
+        appendLine("Версия YouTube TV · ${tvVersion()}")
+        appendLine("Сохранённая сессия: ${s.id}")
+        appendLine(s.headline())
+        appendLine("${s.completed}/${s.total}")
+        appendLine("Сеть: ${s.status} · отмена: ${s.cancelRequested} · возврат настроек: ${s.restore.ifBlank { "—" }} · код выхода: ${s.exitCode.ifBlank { "—" }}")
+        val run = video.run
+        appendLine(videoDiagnostic(run, video.lastRepair, video.matches(s, module),
+            run?.currentFor(video.bootStamp, videoNetwork()) == true))
+        appendLine("Обновление: ${update.phase} v${update.version}")
+        appendLine("Быстрый запуск: ${if (automaticFastStart) "автоматически" else "обычный"} · модуль ${module.fastStart} · ${prefs.getString("fast_start_foreground", "после замены APK фонового запуска нет")}")
+        append("\n$error\n\n$operationLog\n\n${update.detail}\n\n${fullLog.ifEmpty { s.tail }}")
+    }
     fun serviceLabel(status: String) = when (status) { "running" -> "включён"; "stopped" -> "выключен"; "degraded" -> "нужен перезапуск"; else -> "состояние неизвестно" }
+}
+
+// A network scan does not erase the previous video run. Only attribute its
+// rows to a matching receipt, even when both scans used the same network.
+internal fun videoDiagnostic(run: VideoRun?, repair: VideoRun?, matches: Boolean, current: Boolean) = buildString {
+    when {
+        run == null -> appendLine("Видеотест: не запускался")
+        run.repair -> appendLine("Видеотест: идёт отдельное восстановление YouTube")
+        !matches && !run.inProgress -> appendLine("Видеотест: нет результатов для текущего подбора")
+        else -> {
+            if (!matches) appendLine("Активная видеопроверка не связана с текущим сетевым подбором.")
+            else if (!current) appendLine("Сохранённый видеотест. Совпадение сети и загрузки приставки не подтверждено.")
+            appendLine("Сессия видеотеста: ${run.id}")
+            appendLine("Результат относится к этой загрузке и сети: $current")
+            appendLine("Видеотест: ${run.diagnosticText()}")
+        }
+    }
+    append("Последнее отдельное восстановление YouTube: ${repair?.diagnosticText() ?: "не запускалось"}")
 }

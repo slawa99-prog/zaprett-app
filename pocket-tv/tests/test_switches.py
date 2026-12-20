@@ -12,16 +12,64 @@ RESTART = GENERATOR.replace('prepare_network_runner "$1"\n', 'prepare_restart_ru
 
 
 
+def handoff_checks(network, process):
+    # Use the exact tail of the generated command, and only the read-only
+    # identity helper of the real module. No DNS, firewall or actual service.
+    tick = process[process.index('sv_tick() ('):process.index('sv_role() (')]
+    helper = network[network.index('sv_net_handoff() ('):network.index('test_command() {')]
+    tail = network[network.index('    sv_net_handoff || cleanup_test_runtime'):].split('\n}',1)[0]
+    return tick + helper + r'''
+SV_NET_WORK=$PWD
+RESULT_FILE=$PWD/temporary
+cleanup_test_runtime() { echo local > fallback; }
+finish_test() {
+''' + tail + r'''
+}
+if [ "$1" = child ]; then
+    _nfqws_pid=; _nfqws_tick=; _probe_pids=; sv_measured=1; TEST_RESTORE_STACK=0
+    case "$2" in
+        bad-tick) SV_NET_TICK=old ;;
+        wrong-parent) SV_NET_OWNER=1 ;;
+        busy) _probe_pids=33 ;;
+        engine) _nfqws_tick=12 ;;
+        restore) TEST_RESTORE_STACK=1 ;;
+        empty) sv_measured=0 ;;
+    esac
+    finish_test
+    exit $?
+fi
+SV_NET_OWNER=$$
+SV_NET_TICK=$(sv_tick "$$") || exit 10
+export SV_NET_OWNER SV_NET_TICK
+for scenario in normal bad-tick wrong-parent busy engine restore empty; do
+    rm -f fallback handoff
+    touch temporary
+    sh "$0" child "$scenario"
+    rc=$?
+    if [ "$scenario" = empty ]; then [ "$rc" != 0 ] || exit 11
+    else [ "$rc" = 0 ] || exit 12; fi
+    if [ "$scenario" = normal ]; then
+        [ -f handoff ] && [ ! -e fallback ] && [ ! -e temporary ] || exit 13
+    else
+        [ ! -e handoff ] && [ -f fallback ] || exit 14
+    fi
+done
+rm -f temporary fallback handoff
+echo "Network handoff checked with live, stale and ineligible owners"
+'''
+
+
 def stop_checks(restart):
     # Exercise the actual session boundary. Never load the module or send
     # a signal to a service. Only a disposable child sleep can be terminated.
-    guard = restart[restart.index('sv_elapsed() {'):restart.index('sv_poll_stop() (')]
+    guard = restart[restart.index('sv_elapsed() {'):restart.index('sv_published() {')]
     assert 'sv_elapsed "$sw_start" 60' in guard
     guard = guard.replace('sv_elapsed "$sw_start" 60', 'sv_elapsed "$sw_start" 1').replace('while sleep 3;', 'while sleep 1;')
     return r'''
 export SV_STOP_SHELL="$(command -v sh)" SV_STOP_TARGET=alt3_182
 export MODPATH="$PWD/mock" CURRENT_STRATEGY_FILE="$PWD/selected"
 stop_module_service() {
+    command -v sv_poll_stop >/dev/null || return 1
     echo "$1:${sw_dir##*/}" >> "$SV_RESTART_DIR/calls"
     echo processes > "$sw_dir/phase"
     case "$CASE:${sw_dir##*/}" in
@@ -421,6 +469,8 @@ def verify(fixture):
         final = stock[stock.index('    if module_stack_is_running;',stock.index('    # Poll for readiness')):stock.index('restart_service()')]
         assert final in result[1]
         proc = (mod / 'sv-process.sh').read_text()
+        (root/'handoff.sh').write_text(handoff_checks(result[0],proc))
+        subprocess.run(['/bin/sh','handoff.sh'],cwd=root,check=True,timeout=8)
         final_scan = proc[proc.index('    left=$(sv_snapshot'):proc.index('    roles="resolver dns"')]
         assert final_scan + '    if [ "$kind" = all ]; then' in result[1]
         assert proc[proc.index('    roles="resolver dns"'):proc.index('stop_module_service() {')] in result[1]

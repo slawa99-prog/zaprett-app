@@ -896,12 +896,12 @@ stop_test_child() {
             [ "$(sed 's/.*) //' "/proc/$cpid/stat" 2>/dev/null | awk '{print $3 " " $4}')" = "$cpid $cpid" ]
     }
     if isolated_child; then kill -TERM "-$cpid" 2>/dev/null || true
-    else kill -TERM "$cpid" 2>/dev/null || true; fi
+    elif alive "$SESSION/child"; then kill -TERM "$cpid" 2>/dev/null || true; fi
     n=0
     while alive "$SESSION/child" && [ "$n" -lt 4 ]; do sleep 1; n=$((n+1)); done
     if alive "$SESSION/child"; then
         if isolated_child; then kill -KILL "-$cpid" 2>/dev/null || true
-        else kill -KILL "$cpid" 2>/dev/null || true; fi
+        elif alive "$SESSION/child"; then kill -KILL "$cpid" 2>/dev/null || true; fi
     fi
 }
 # The tester may exit 0 with a truncated log. Require every requested strategy
@@ -1271,9 +1271,24 @@ sv_net_setup() {
 }
 # SV_NET_HELPERS_END
 
+# The app owns the full stop after a successful private run. Only pass
+# teardown to our live parent, after the last engine and all probes exited.
+# SV_HANDOFF_BEGIN
+sv_net_handoff() (
+    [ "$sv_measured" = 1 ] && [ "$TEST_RESTORE_STACK" = 0 ] &&
+        [ -z "$_probe_pids$_nfqws_pid$_nfqws_tick" ] &&
+        [ -n "$SV_NET_OWNER" ] && [ -n "$SV_NET_TICK" ] || exit 1
+    IFS= read -r line < "/proc/$$/stat" || exit 1
+    unset IFS; set -f; set -- ${line##*) }
+    [ "$2" = "$SV_NET_OWNER" ] && [ "$(sv_tick "$2")" = "$SV_NET_TICK" ] || exit 1
+    [ -z "$RESULT_FILE" ] || rm -f "$RESULT_FILE" || exit 1
+    : > "$SV_NET_WORK/handoff"
+)
+# SV_HANDOFF_END
+
 # The line ranges below refer only to the pinned source. Also check the
 # generated hash and shell syntax before we stop the user's service.
-network_runner_hash=fb97ed46ca15a84618f8df1fac63d2d5506aa5e7ca7abd6b0fa7ba05f84abe28
+network_runner_hash=e47a0e23e908532db86cfb9752873cd6f0f4e30d3bca3e3f4d157e5fcedd6a2c
 sv_pins() {
     case "$(version_code "$MOD"):$(sed -n 's/^version=//p' "$MOD/module.prop")" in
         73:v73-sv1|74:v74-sv1)
@@ -1286,8 +1301,8 @@ sv_pins() {
             sv_cli=81c25674416cfef46c7b8459ab23702c2bc08e61276f56aef8de5bc52dca4f98
             sv_proc=d953dd1dca605e8e6ee1ee38e823482121dfe72911b2cf755539c39287a1d7fe
             sv_live=9f8bbe8f417372384d03b496b58d2251f57c494a1cb24ff74194fd5683b8b4c4
-            sv_net_pin=a52af9175c0431344f112f1ac5d40d978fd91b279a520ed04768ee32c76c1123
-            sv_restart_pin=616dbb12f5d836a1476ac0000dd7351ac4b1a2c90c9ea6a4f5d4b077d9347d42 ;;
+            sv_net_pin=5784450c850cc42cafafbd9ae15ab44f0ac2e61630250c309486225073edac4d
+            sv_restart_pin=f3572a05825298c9a879b4b3cc3172f795da54b20fc11fc67235a631d07dcd1c ;;
         *) return 1 ;;
     esac
 }
@@ -1298,8 +1313,8 @@ prepare_network_runner() (
         [ "$(file_hash "$MOD/sv-process.sh")" = "$sv_proc" ] || exit 1
     LC_ALL=C awk '
         NR==FNR {
-            if ($0=="# SV_NET_HELPERS_BEGIN") copy=1
-            if ($0=="# SV_NET_HELPERS_END") copy=0
+            if ($0=="# SV_NET_HELPERS_BEGIN" || $0=="# SV_HANDOFF_BEGIN") copy=1
+            if ($0=="# SV_NET_HELPERS_END" || $0=="# SV_HANDOFF_END") copy=0
             if (copy) helpers=helpers $0 "\n"
             next
         }
@@ -1346,6 +1361,7 @@ prepare_network_runner() (
         FNR>=1520 && FNR<=1523 { next }
         FNR>=1527 && FNR<=1529 { next }
         FNR>=1534 && FNR<=1573 { next } # SV Pocket ranks the @@RESULT rows
+        FNR==1574 { print "    sv_net_handoff || cleanup_test_runtime || return 1"; next }
         FNR==1577 { print "    [ \"${sv_measured:-0}\" = 1 ]"; next }
         FNR>=1578 && FNR<=1599 { next }
         { print }
@@ -1392,6 +1408,8 @@ run_test() {
     prepared=0
     test_cli=$CLI
     SV_NET_WORK=
+    SV_NET_OWNER=; SV_NET_TICK=
+    export SV_NET_OWNER SV_NET_TICK
     if [ "$(value "$SESSION/profile")" = youtube ]; then
         set -- https://www.youtube.com https://youtu.be https://i.ytimg.com https://redirector.googlevideo.com
         SV_NET_HOSTS=4
@@ -1402,6 +1420,11 @@ run_test() {
     if SV_NET_WORK=$(mktemp -d "$SESSION/.net.XXXXXX") && prepare_network_runner "$SV_NET_WORK/test.sh"; then
         export SV_NET_WORK SV_NET_HOSTS
         test_cli="$SV_NET_WORK/test.sh"
+        # Verify the bounded shutdown path before allowing single-owner
+        # teardown. Older/unknown modules keep their own cleanup as well.
+        if prepare_restart_runner "$SV_NET_WORK/stop.sh"; then
+            SV_NET_OWNER=$$; SV_NET_TICK=$(start_token "$$")
+        fi
         echo "Сеть · параллельная проверка · адресов $SV_NET_HOSTS · 3 протокола · 8 с на запрос" > "$SESSION/network.log"
     else
         echo "Сеть · штатная проверка Pocket" > "$SESSION/network.log"
@@ -1411,42 +1434,73 @@ run_test() {
     else
         printf 'Не удалось остановить обход перед проверкой. Сетевой тест не запущен.\n' > "$SESSION/error"
     fi
+    close_timeout=0
     if [ "$prepared" = 1 ] && [ ! -f "$SESSION/cancel" ]; then
         write_state running
         export ZAPRET_TEST_STRATEGIES="$SESSION/names"
         setsid "$SHELL_BIN" "$test_cli" test "$@" >> "$SESSION/test.log" 2>&1 < /dev/null &
         child=$!
         identity "$child" > "$SESSION/child"
+        closing=; next_check=5
         while alive "$SESSION/child"; do
             if [ -f "$SESSION/cancel" ]; then
                 write_state cancelling
                 stop_test_child
                 break
             fi
+            # A legacy tester can ignore TERM in its own DNS cleanup. Its
+            # clock starts only AFTER explicit teardown and a full receipt.
+            # An interrupted legacy exit is never converted into success.
+            if [ -n "$closing" ]; then
+                if sv_elapsed "$closing" 30; then
+                    close_timeout=1
+                    printf 'Превышено время завершения временного DNS после последнего замера.\n' >> "$SESSION/network.log"
+                    stop_test_child
+                    break
+                fi
+            elif [ "$next_check" -eq 0 ]; then
+                next_check=5
+                if grep -q '^- Stopping DNSCrypt started for test' "$SESSION/test.log" && complete_results; then
+                    read -r closing unused < /proc/uptime || closing=
+                fi
+            else next_check=$((next_check-1)); fi
             sleep 1
         done
         wait "$child"
         result=$?
+        if [ "$close_timeout" = 1 ]; then result=124; fi
     fi
     write_state restoring
     case "$SV_NET_WORK" in
-        "$SESSION"/.net.??????) network_summary; rm -rf "$SV_NET_WORK" ;;
+        "$SESSION"/.net.??????)
+            if [ -f "$SV_NET_WORK/handoff" ]; then
+                echo 'Сетевые замеры завершены. Остановка временной службы передана SV Pocket.' >> "$SESSION/network.log"
+            fi
+            network_summary; rm -rf "$SV_NET_WORK" ;;
     esac
     printf 'cleanup\n' > "$SESSION/restore-step"
     printf 'SV Pocket: восстановление сервиса…\n' > "$SESSION/recovery.log"
     restore=ok
     if [ "$prepared" = 1 ]; then
-        "$SHELL_BIN" "$CLI" stop >> "$SESSION/recovery.log" 2>&1 || restore=failed
+        # On v74-sv1/sv2 use the same verified stop worker as the video
+        # recovery path. It bounds shutdown separately from the probes.
+        if ! video_trial_start stop recover >> "$SESSION/recovery.log" 2>&1 ||
+           [ "$(service_status)" != stopped ]; then
+            restore=failed
+            echo 'Остановка временной службы не подтверждена.' >> "$SESSION/recovery.log"
+        fi
     fi
-    case "$before" in
-        running|degraded)
-            printf 'start\n' > "$SESSION/restore-step"
-            if [ "$prepared" = 1 ] || [ "$(service_status)" != running ]; then
-                "$SHELL_BIN" "$CLI" start >> "$SESSION/recovery.log" 2>&1 || restore=failed
-            fi
-            [ "$(service_status)" = running ] || restore=failed ;;
-        stopped) [ "$(service_status)" = stopped ] || restore=failed ;;
-    esac
+    if [ "$restore" = ok ]; then
+        case "$before" in
+            running|degraded)
+                printf 'start\n' > "$SESSION/restore-step"
+                if [ "$prepared" = 1 ] || [ "$(service_status)" != running ]; then
+                    "$SHELL_BIN" "$CLI" start >> "$SESSION/recovery.log" 2>&1 || restore=failed
+                fi
+                [ "$(service_status)" = running ] || restore=failed ;;
+            stopped) [ "$(service_status)" = stopped ] || restore=failed ;;
+        esac
+    fi
     printf '%s\n' "$restore" > "$SESSION/restore"
     printf '%s\n' "$result" > "$SESSION/exit"
     if [ "$restore" != failed ] && [ ! -f "$SESSION/cancel" ] && [ "$result" = 0 ] &&
@@ -1456,7 +1510,7 @@ run_test() {
         return
     fi
     if [ "$restore" = failed ]; then
-        printf 'Не удалось подтвердить восстановление обхода. Проверьте состояние в разделе «Помощь».\n' > "$SESSION/error"
+        printf 'Не удалось подтвердить восстановление обхода. Проверьте состояние в разделе «Диагностика».\n' > "$SESSION/error"
         write_state failed
     elif [ -f "$SESSION/cancel" ]; then write_state cancelled
     elif [ "$prepared" != 1 ]; then write_state failed
@@ -1469,7 +1523,9 @@ run_test() {
         rm -f "$SESSION/families.tmp"
         write_state completed
     else
-        if grep -q '^! SV: incomplete network measurement' "$SESSION/test.log"; then
+        if [ "$close_timeout" = 1 ]; then
+            printf 'Модуль не завершил остановку временного DNS. Настройки возвращены.\n' > "$SESSION/error"
+        elif grep -q '^! SV: incomplete network measurement' "$SESSION/test.log"; then
             printf 'Не удалось надёжно измерить одну из стратегий. Неполные результаты не участвуют в автовыборе.\n' > "$SESSION/error"
         elif grep -q '^! SV: unconfirmed network path' "$SESSION/test.log"; then
             printf 'Не удалось подтвердить работу модуля во время проверки. Оценки сети не выставлены.\n' > "$SESSION/error"
@@ -1692,7 +1748,6 @@ sv_guarded_stop() {
     done
     return 1
 }
-if [ "$1" = sv-stop-worker ]; then sv_stop_worker "$2"; exit $?; fi
 
 sv_poll_stop() (
     set -f
@@ -1710,6 +1765,8 @@ sv_poll_stop() (
     done
     sv_elapsed "$st_start" 5
 )
+
+if [ "$1" = sv-stop-worker ]; then sv_stop_worker "$2"; exit $?; fi
 
 # A pidfile or a receipt can only trigger a probe; it cannot pass a trial.
 # Avoid walking procfs while the supervisors are still publishing their files.
@@ -1805,7 +1862,7 @@ sv_prepare_connected() {
 }
 # SV_RESTART_END
 
-restart_runner_hash=630195fd6d86fa6767b8b3a4a4f4b12f3c419482732008bd604bd7d9e753ddc5
+restart_runner_hash=93debbe8b68633ae8686bedc1433771610eda5d6ef0218e68fb55ce66940c077
 prepare_restart_runner() (
     [ "$(version_code "$MOD")" = 74 ] && sv_pins && grep -qx 'version=v74-sv[12]' "$MOD/module.prop" || exit 1
     for part in "$MOD" "$MOD/system" "$MOD/system/bin" "$CLI" "$MOD/zapret" "$MOD/dnscrypt" \

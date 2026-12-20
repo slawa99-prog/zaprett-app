@@ -263,7 +263,8 @@ internal class VideoTournament(context: Context, private val worker: Executor, p
     fun matches(s: TestSnapshot, m: ModuleInfo) = run?.let { v ->
         !v.needsFreshVideo && !s.active && v.id == receipt(s) && v.catalog == m.catalogId &&
             (v.catalogOnly || s.completeForVideo && s.matches(m) ||
-                s.status == "interrupted" && VideoRank.reusable(s, m))
+                (s.status == "interrupted" || s.status == "cancelled" && v.directSession != null) &&
+                    VideoRank.reusable(s, m))
     } == true
     fun canResume(s: TestSnapshot, m: ModuleInfo, network: Long): Boolean {
         val v = run ?: return false

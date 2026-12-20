@@ -16,7 +16,7 @@ import urllib.request
 import zipfile
 from test_bridge import FAKE_PS
 from test_network_batch import GENERATOR, FIXTURE, functions, prepare
-from test_switches import RESTART, checks, stop_checks
+from test_switches import RESTART, checks, stop_checks, handoff_checks
 
 PROJECT = pathlib.Path(__file__).resolve().parents[1]
 DEVICE = '/data/local/tmp/pocket-tv-runtime-qa'
@@ -118,6 +118,11 @@ with tempfile.TemporaryDirectory() as temp:
               'sh', net + '/gen-restart.sh', net + '/restart.sh')
         restart = shell('cat', net + '/restart.sh').stdout
         switches = tmp / 'switches.sh'
+        switches.write_text(handoff_checks(generated,(fixture/'sv-process.sh').read_text()))
+        push(switches, net + '/work/handoff.sh')
+        handoff = shell('sh', '-c', f'cd {net}/work && sh handoff.sh').stdout
+        assert 'Network handoff checked' in handoff
+        note(f'{edition} verified the network handoff on Android')
         switches.write_text(stop_checks(restart))
         push(switches, net + '/work/guard.sh')
         guard = shell('sh', '-c', f'cd {net}/work && sh guard.sh').stdout

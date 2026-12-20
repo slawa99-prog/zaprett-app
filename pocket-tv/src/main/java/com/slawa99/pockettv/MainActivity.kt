@@ -1091,6 +1091,8 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            val closingNetwork = s.status == "running" && s.total > 0 && s.completed == s.total && !s.cancelRequested
+            val stoppedWithRating = s.status == "cancelled" && VideoRank.reusable(s,m)
             progressTitle?.text = when {
                 // A stale catalog excludes the marks, not the interrupted state.
                 recovering -> if (vr?.repair == true) "Проверка прервана" else "Видеотест прерван"
@@ -1102,6 +1104,8 @@ class MainActivity : Activity() {
                 run?.phase in setOf("paused", "stopped") -> run?.summaryMessage
                 run?.repair == true -> "Восстановление YouTube"
                 videoBusy -> if (run?.directSession != null) "Видеотест" else "Этап 2 из 2  ·  Проверка видео"
+                closingNetwork -> "Все стратегии проверены  ·  Завершаем сетевой этап…"
+                stoppedWithRating -> "Подбор остановлен  ·  Сетевой рейтинг сохранён"
                 s.status == "interrupted" && VideoRank.reusable(s,m) -> "Подбор прерван  ·  Сетевой рейтинг сохранён"
                 s.active && s.profile == "youtube" -> "Этап 1 из 2  ·  " + s.headline()
                 s.id.isEmpty() -> "Выберите режим проверки"
@@ -1111,7 +1115,7 @@ class MainActivity : Activity() {
             progressTitle?.setTextColor(if (run?.phase == "done") mint else ink)
             progress?.apply {
                 visibility = if (s.active || videoBusy && !recovering) View.VISIBLE else View.GONE
-                isIndeterminate = s.status in setOf("starting", "restoring", "cancelling") || run?.phase in setOf("commit", "restore")
+                isIndeterminate = closingNetwork || s.status in setOf("starting", "restoring", "cancelling") || run?.phase in setOf("commit", "restore")
                 max = if (run?.repair == true) 1 else if (videoBusy) VideoRank.MIN_PASSES else maxOf(1, s.total)
                 progress = if (videoBusy) run?.passCount ?: 0 else s.completed
             }
@@ -1144,7 +1148,7 @@ class MainActivity : Activity() {
                         if (run.catalogOnly) "Пропущенные стратегии остались без оценки."
                         else "Рейтинг сети сохранён. Повторить можно через «Только видеотест»."
                     run?.catalogOnly == true && run.phase == "stopped" -> "Видеотест остановлен. Сетевая проверка не проводилась."
-                    s.status == "interrupted" && run == null && VideoRank.reusable(s,m) ->
+                    run == null && (stoppedWithRating || s.status == "interrupted" && VideoRank.reusable(s,m)) ->
                         "Выберите «Только видеотест», чтобы продолжить без повторной проверки сети."
                     run?.phase == "paused" -> "Условия изменились. При новом запуске ролики проверим с начала."
                     !app.connected && s.id.isEmpty() -> "Откройте раздел «Диагностика» для подключения модуля."

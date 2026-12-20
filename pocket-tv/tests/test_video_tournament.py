@@ -268,7 +268,7 @@ if '--same' in sys.argv:
     checkpoint='shared_prefs/video_tournament.xml'
     priv('sh','-c','mkdir -p shared_prefs && echo '+shlex.quote(stale)+' > '+checkpoint)
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=41 ' in sh('dumpsys','package',PKG)
+    assert 'versionCode=42 ' in sh('dumpsys','package',PKG)
     time.sleep(5)
     assert not sh('pidof',PKG,check=False).strip()
     assert priv('cat',checkpoint).strip()==stale and not data('qa-events')
@@ -279,7 +279,7 @@ if '--same' in sys.argv:
     assert data('qa-selection')==data('qa-live')=='2alt4' and not data('qa-events') and not record()
     assert 'old-request' not in priv('cat',checkpoint)
     screenshot('same-162.png')
-    note('Android package upgrade 1.2.13 -> 1.7.4, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
+    note('Android package upgrade 1.2.13 -> 1.7.5, simulated Pocket live and saved 2alt4 untouched. No command, scan or automatic video.')
     with tempfile.TemporaryDirectory() as tmp:
         # Run the actual reader on the AOSP runner. Only substitute package
         # resolution with the test shell's own UID and point it at two mock files.
@@ -481,7 +481,7 @@ if '--recovery' in sys.argv:
          shlex.quote(ET.tostring(xml,encoding='unicode'))+' >shared_prefs/video_tournament.xml')
     assert record()==checkpoint
     assert 'Success' in adb('install','-r',QA)
-    assert 'versionCode=41 ' in sh('dumpsys','package',PKG) and record()==checkpoint
+    assert 'versionCode=42 ' in sh('dumpsys','package',PKG) and record()==checkpoint
     def interrupted_screen():
         launch()
         until(lambda:any(n.get('text')=='К проверке' for n in screen()),25,'Missing interrupted Home')
@@ -562,7 +562,7 @@ if '--recovery' in sys.argv:
     assert 'остановить прежнюю службу' in record()['msg'] and 'network' not in data('qa-events').splitlines()
     until(resume_focused,20,'Resume not focused after failed stop')
     note('Four passes and six missing measurements retained through recovery and stop deadline. Retry index 11/300. Original restored.')
-    note('1.7.0 -> 1.7.4, obsolete checkpoint. Explicit retry busy, Back, cancel, automatic D-pad focus, busy first trial, timeout, rollback, resume the same candidate, fresh player with 300 saved ratings and 2alt4 restored. No network rerun.')
+    note('1.7.0 -> 1.7.5, obsolete checkpoint. Explicit retry busy, Back, cancel, automatic D-pad focus, busy first trial, timeout, rollback, resume the same candidate, fresh player with 300 saved ratings and 2alt4 restored. No network rerun.')
     sys.exit(0)
 
 if '--covers' in sys.argv:
@@ -583,7 +583,7 @@ if '--covers' in sys.argv:
 
 if '--buffer' in sys.argv:
     previous=next(Path('qa-previous/pocket-tv/build/outputs/apk/upgradeQa').glob('*.apk'))
-    for version,apk in [('1.4.0',previous),('1.7.4',QA)]:
+    for version,apk in [('1.4.0',previous),('1.7.5',QA)]:
         adb('uninstall',PKG,check=False)
         assert 'Success' in adb('install',apk)
         priv('sh','-c','mkdir -p files && touch files/qa-video-fixture')
